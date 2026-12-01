@@ -1,4 +1,3 @@
-<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
 <!doctype html>
 <html lang="fr">
 <head>
@@ -545,7 +544,7 @@ function showErr(msg) { const b = document.getElementById("errbar"); if (!b) ret
 window.addEventListener("error", e => showErr((e.message || "") + (e.filename ? " @" + (e.lineno || "") : "")));
 window.addEventListener("unhandledrejection", e => { const r = e.reason; showErr(r?.message || r?.code || String(r)); });
 /* ============ version ============ */
-const APP_VERSION = "0.1.70";
+const APP_VERSION = "0.1.71";
 const PHOTO_CM = 5.5; // 3 photos par ligne sur A4 (17 cm utiles)
 /* ============ mode bureau (application Windows) ============ */
 const DESKTOP = !!(window.dtgDesktop && window.dtgDesktop.isDesktop);
@@ -3974,11 +3973,7 @@ async function exportPDF(only, lay, opts) {
       place(el(`<h1 class="pbt" style="color:#7030A0">SCÉNARIOS D’AMÉLIORATION THERMIQUE</h1>`));
       const DPEI = {};   // étiquettes DPE (flèches colorées A→G) dessinées en PNG pour un rendu fidèle à l'export PDF
       const dpeIco = (c, h = 16, w = 30, faded = false) => { const col = DPE.find(x => x[0] === c)?.[1]; if (!col) return esc(c || "—"); const k = c + "|" + w + "|" + h; if (!DPEI[k]) { const s = 4, W = w * s, H = h * s, tip = Math.min(H / 2, W * 0.3), cv = document.createElement("canvas"); cv.width = W; cv.height = H; const x = cv.getContext("2d"); x.fillStyle = col; x.beginPath(); x.moveTo(0, 0); x.lineTo(W - tip, 0); x.lineTo(W, H / 2); x.lineTo(W - tip, H); x.lineTo(0, H); x.closePath(); x.fill(); x.fillStyle = c === "D" ? "#333" : "#fff"; x.font = `bold ${Math.round(H * 0.66)}px Montserrat, Arial, sans-serif`; x.textBaseline = "middle"; x.textAlign = "left"; x.fillText(c, H * 0.3, H * 0.54); DPEI[k] = cv.toDataURL("image/png"); } return `<img src="${DPEI[k]}" alt="Classe ${c}" width="${w}" height="${h}" style="display:inline-block;vertical-align:middle;width:${w}px;height:${h}px;${faded ? "opacity:.3;" : ""}">`; };
-      const scC = P.scen.filter(scUsed).filter(s => DPE.some(x => x[0] === s.classe));
-      if (P.dpeGlobal || scC.length) {
-        const tags = l => [P.dpeGlobal === l ? `<span style="display:inline-block;background:#7030A0;color:#fff;font-size:8pt;font-weight:700;padding:1px 8px;border-radius:9px">Actuelle</span>` : "", ...scC.filter(s => s.classe === l).map(s => `<span style="display:inline-block;border:1px solid #7030A0;color:#7030A0;font-size:8pt;font-weight:700;padding:0 7px;border-radius:9px">${esc(s.name)} · visée</span>`)].filter(Boolean).join(" ");
-        place(el(`<div style="margin:0 0 16px">${P.dpeGlobal ? `<div style="margin:0 0 8px;font-weight:700">Performance actuelle de la copropriété : <span style="color:#7030A0">classe ${esc(P.dpeGlobal)}</span></div>` : ""}${DPE.map(([l], i) => { const t = tags(l); return `<div style="display:flex;align-items:center;gap:10px;height:22px;margin:0 0 3px"><span style="flex:none;width:150px">${dpeIco(l, 22, 46 + i * 16, !t)}</span>${t}</div>`; }).join("")}</div>`));
-      }
+      if (P.dpeGlobal) place(el(`<div style="margin:0 0 14px;font-weight:700;display:flex;align-items:center;gap:10px">Performance actuelle de la copropriété : <span style="color:#7030A0">classe ${esc(P.dpeGlobal)}</span>${dpeIco(P.dpeGlobal, 22, 42)}</div>`));
       tableKeep(`<th style="width:20%">Scénario</th><th class="n" style="width:22%">Estimatif TTC</th><th style="width:20%">Classe visée</th><th>Gain énergétique</th>`,
         P.scen.filter(scUsed).map(s => `<tr><td class="sc"><b>${s.name}</b></td><td class="n"><b>${fmtE(s.total)}</b></td><td>${dpeIco(s.classe, 18, 34)}</td><td class="sc">${esc(s.gainPct || "En attente de l’étude thermique")}</td></tr>`));
       for (const s of P.scen.filter(s => s.lines.length)) {
