@@ -52,6 +52,16 @@ function createWindow() {
   win.webContents.on("did-finish-load", () => { if (win && !win.isVisible()) { win.show(); } closeSplash(); pageReady = true; flushOpen(); if (!cfg.anthropicKey || !fs.existsSync(cfg.dropboxRoot)) openSettings(); });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: "deny" }; });
   win.webContents.on("will-navigate", (e, url) => { if (/^https?:/.test(url)) { e.preventDefault(); shell.openExternal(url); } });
+  let closing = false;   // fermeture : l'interface enregistre le .dtg (et demande confirmation si une sauvegarde ancienne est ouverte)
+  win.on("close", e => {
+    if (closing || !pageReady) { releaseAll(); return; }
+    e.preventDefault(); closing = true;
+    const done = () => { releaseAll(); if (win && !win.isDestroyed()) win.destroy(); };
+    const to = setTimeout(done, 10 * 60 * 1000);
+    win.webContents.executeJavaScript("window.dtgBeforeClose ? window.dtgBeforeClose() : true", true)
+      .then(r => { clearTimeout(to); if (r === false) { closing = false; return; } done(); })
+      .catch(() => { clearTimeout(to); done(); });
+  });
   buildMenu();
   setupSpellcheck();
 }
@@ -222,17 +232,88 @@ ipcMain.handle("file:saveAs", wrap(async ({ filename, buf }) => {
   const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath("documents"), filename) });
   if (r.canceled || !r.filePath) return null; fs.writeFileSync(r.filePath, Buffer.from(buf)); shell.showItemInFolder(r.filePath); return r.filePath;
 }));
-ipcMain.handle("dtg:save", wrap(async ({ fname, buf, opDisplay }) => {
+ipcMain.handle("dtg:save", wrap(async ({ fname, buf, opDisplay, pathHint, backup }) => {
   const ref = path.basename(fname, ".dtg").toUpperCase();
-  let target = cfg.lastPaths && cfg.lastPaths[ref];
+  let target = held.get(ref) || dtgPathFor(ref, pathHint);
   if (!target || !fs.existsSync(path.dirname(target))) {
     let dir = opDisplay ? toLocal(opDisplay) : cfg.dropboxRoot; const etude = fs.existsSync(dir) ? fs.readdirSync(dir).find(n => /ETUDE/i.test(n) && isDir(path.join(dir, n))) : null; if (etude) dir = path.join(dir, etude);
     const r = await dialog.showSaveDialog(win, { defaultPath: path.join(fs.existsSync(dir) ? dir : app.getPath("documents"), fname), filters: [{ name: "Dossier DTG", extensions: ["dtg"] }] });
     if (r.canceled || !r.filePath) return null; target = r.filePath;
   }
-  if (fs.existsSync(target)) { try { fs.copyFileSync(target, target + ".bak"); } catch {} }
-  fs.writeFileSync(target, Buffer.from(buf)); rememberPath(ref, target);
-  return { path: target };
+  const l = readLock(target);   // nouveau fichier ou fichier repris : vérifier que personne d'autre ne l'a ouvert
+  if (l && !isMine(l) && held.get(ref) !== target && Date.now() - (l.beat || 0) < LOCK_STALE) throw { code: "locked", message: "Le fichier " + path.basename(target) + " est ouvert par " + lockWho(l) + " : enregistrement impossible." };
+  const tmp = target + ".tmp"; fs.writeFileSync(tmp, Buffer.from(buf)); fs.renameSync(tmp, target);
+  rememberPath(ref, target); takeLock(ref, target);
+  if (backup !== false) try { addBackup(ref, target); } catch (e) { console.error("Sauvegarde de l'historique impossible", e); }
+  return { path: target, mtime: fs.statSync(target).mtimeMs };
+}));
+
+/* ---------- verrou des fichiers .dtg (fichier « REF.dtg.lock » à côté du .dtg, synchronisé par la Dropbox) ---------- */
+const LOCK_STALE = 15 * 60 * 1000;   // sans signe de vie depuis 15 min : verrou abandonné (application fermée brutalement)
+const LOCK_BEAT = 60 * 1000;         // signe de vie toutes les minutes
+const held = new Map();              // REF -> chemin du .dtg verrouillé par ce poste
+const lockFile = p => p + ".lock";
+const me = () => ({ email: (launcherUser && launcherUser.email) || "", name: (launcherUser && launcherUser.name) || os.userInfo().username, user: os.userInfo().username, machine: os.hostname() });
+const isMine = l => !!l && l.machine === os.hostname() && l.user === os.userInfo().username;
+const lockWho = l => (l.name || l.email || l.user || "un autre utilisateur") + (l.machine ? " (poste " + l.machine + ")" : "");
+function readLock(p) {
+  const f = lockFile(p); if (!fs.existsSync(f)) return null;
+  try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { try { const m = fs.statSync(f).mtimeMs; return { name: "un autre utilisateur", since: m, beat: m }; } catch { return null; } }
+}
+function writeLock(p, since) { fs.writeFileSync(lockFile(p), JSON.stringify({ ...me(), app: "AGOA DTG " + app.getVersion(), since: since || Date.now(), beat: Date.now() })); }
+function takeLock(ref, p) { const prev = held.get(ref); if (prev && prev !== p) releaseLock(ref); const l = readLock(p); try { writeLock(p, isMine(l) ? l.since : Date.now()); } catch {} held.set(ref, p); }
+function releaseLock(ref) { const p = held.get(ref); held.delete(ref); if (!p) return; try { if (isMine(readLock(p))) fs.unlinkSync(lockFile(p)); } catch {} }
+function releaseAll() { for (const ref of [...held.keys()]) releaseLock(ref); }
+// chemin du .dtg d'un dossier : chemin indiqué, dernier chemin connu sur ce poste, ou chemin d'un autre poste replacé dans la Dropbox locale
+function dtgPathFor(ref, hint) {
+  const cands = [hint, cfg.lastPaths && cfg.lastPaths[ref]];
+  if (hint) { const parts = String(hint).split(/[\\/]+/); const i = parts.findIndex(x => /^Agence T&K$/i.test(x)); if (i >= 0) cands.push(path.join(cfg.dropboxRoot, ...parts.slice(i))); }
+  return cands.find(c => c && /\.dtg$/i.test(c) && fs.existsSync(c)) || null;
+}
+setInterval(() => {
+  for (const [ref, p] of held) {
+    const l = readLock(p);
+    if (l && !isMine(l)) { held.delete(ref); if (win) win.webContents.send("dtg-lock-lost", { ref, by: lockWho(l) }); continue; }
+    try { writeLock(p, l && l.since); } catch {}
+  }
+}, LOCK_BEAT);
+app.on("will-quit", releaseAll);
+ipcMain.handle("dtg:lock", wrap(async ({ ref, path: hint, force }) => {
+  ref = String(ref || "").toUpperCase(); const p = held.get(ref) && fs.existsSync(held.get(ref)) ? held.get(ref) : dtgPathFor(ref, hint);
+  if (!p) return { path: null };
+  const l = readLock(p);
+  if (l && !isMine(l) && !force) return { locked: true, path: p, by: lockWho(l), since: l.since || 0, beat: l.beat || 0, stale: Date.now() - (l.beat || 0) > LOCK_STALE };
+  takeLock(ref, p); if (hint === p) rememberPath(ref, p);
+  return { path: p, mtime: fs.statSync(p).mtimeMs };
+}));
+ipcMain.handle("dtg:unlock", wrap(async ({ ref }) => { releaseLock(String(ref || "").toUpperCase()); return true; }));
+ipcMain.handle("dtg:readCurrent", wrap(async ({ ref }) => { const p = held.get(String(ref || "").toUpperCase()); if (!p || !fs.existsSync(p)) throw new Error("Fichier .dtg introuvable"); return fs.readFileSync(p); }));
+
+/* ---------- historique : les 5 derniers enregistrements, dans « Sauvegardes DTG\REF » à côté du .dtg ---------- */
+const KEEP_BACKUPS = 5;
+const backupDir = (ref, p) => path.join(path.dirname(p), "Sauvegardes DTG", ref);
+function readIndex(dir) { try { return JSON.parse(fs.readFileSync(path.join(dir, "index.json"), "utf8")); } catch { return []; } }
+function addBackup(ref, p) {
+  const dir = backupDir(ref, p); fs.mkdirSync(dir, { recursive: true });
+  const d = new Date(), z = n => String(n).padStart(2, "0");
+  const file = ref + "_" + d.getFullYear() + "-" + z(d.getMonth() + 1) + "-" + z(d.getDate()) + "_" + z(d.getHours()) + "h" + z(d.getMinutes()) + "m" + z(d.getSeconds()) + ".dtgsav";
+  fs.copyFileSync(p, path.join(dir, file));
+  let idx = readIndex(dir).filter(x => fs.existsSync(path.join(dir, x.file)));
+  idx.unshift({ file, savedAt: Date.now(), by: me().name, machine: os.hostname(), size: fs.statSync(p).size });
+  for (const x of idx.slice(KEEP_BACKUPS)) { try { fs.unlinkSync(path.join(dir, x.file)); } catch {} }
+  idx = idx.slice(0, KEEP_BACKUPS);
+  for (const f of fs.readdirSync(dir)) if (/\.dtgsav$/i.test(f) && !idx.some(x => x.file === f)) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }   // fichiers orphelins
+  fs.writeFileSync(path.join(dir, "index.json"), JSON.stringify(idx, null, 1));
+}
+ipcMain.handle("dtg:backups", wrap(async ({ ref }) => {
+  ref = String(ref || "").toUpperCase(); const p = held.get(ref); if (!p) return { path: null, list: [] };
+  const dir = backupDir(ref, p);
+  return { path: p, list: readIndex(dir).filter(x => fs.existsSync(path.join(dir, x.file))).map(x => ({ id: x.file, savedAt: x.savedAt, by: x.by, machine: x.machine, size: x.size })) };
+}));
+ipcMain.handle("dtg:readBackup", wrap(async ({ ref, id }) => {
+  ref = String(ref || "").toUpperCase(); const p = held.get(ref); if (!p) throw new Error("Fichier .dtg introuvable");
+  if (!/^[^\\/]+\.dtgsav$/i.test(String(id || ""))) throw new Error("Sauvegarde inconnue");
+  return fs.readFileSync(path.join(backupDir(ref, p), id));
 }));
 
 /* ---------- connecteurs : Dropbox (dossier synchronisé local), Ragic (API) ---------- */

@@ -487,6 +487,13 @@ a.btn{ text-decoration:none; color:inherit; display:inline-flex; align-items:cen
 @media (max-width:1650px){ .brand span:not(.appver){ display:none; } .top{ gap:10px; } .top .btn{ padding:6px 10px; } .savestate{ width:150px; } }
 .brand .appver{ font-size:12px; font-weight:600; color:var(--accent); background:var(--accent-soft); padding:2px 8px; border-radius:10px; white-space:nowrap; }
 
+.toast.ok{ background:var(--ok); color:#fff; font-weight:600; padding:11px 20px; box-shadow:0 6px 20px rgba(0,0,0,.2); }
+.restorebar{ display:flex; align-items:center; gap:12px; padding:8px 18px; background:var(--warn-soft); border-bottom:1px solid var(--warn); font-size:14px; }
+.restorebar b{ color:var(--warn); }
+.bklist{ margin-top:8px; display:flex; flex-direction:column; gap:6px; }
+.bkrow{ display:flex; align-items:center; gap:12px; padding:7px 10px; border:1px solid var(--line); border-radius:var(--r); font-size:14px; }
+.bkrow.cur{ border-color:var(--warn); background:var(--warn-soft); }
+.bkrow .tag{ font-size:12px; color:var(--ok); font-weight:600; }
 .toast{ position:fixed; bottom:calc(18px + env(safe-area-inset-bottom,0px)); left:50%; transform:translateX(-50%); background:var(--ink); color:var(--panel); padding:9px 16px; border-radius:var(--r); z-index:60; font-size:14.5px; max-width:90vw; }
 </style>
 </head>
@@ -509,6 +516,7 @@ a.btn{ text-decoration:none; color:inherit; display:inline-flex; align-items:cen
     <div class="savestate" id="savestate"></div>
     <button class="btn" id="btnSaveDtg" disabled title="Enregistrer le fichier .dtg">Enregistrer .dtg</button>
   </header>
+  <div id="restorebar" class="restorebar hidden" role="status"></div>
   <div class="main">
     <section class="view" id="v-sources"></section>
     <section class="view hidden" id="v-redac"><div class="redac" id="redacGrid"><aside class="tree" id="tree"></aside><div class="editor" id="editor"></div><aside class="drawer hidden" id="drawer" aria-label="Photos du dossier"></aside></div></section>
@@ -536,6 +544,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const norm = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[’'`]/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
 const RED = "#d0201a";
 const NOINFO = "Aucune information disponible.";
+function okToast(msg, ms = 3200) { const t = document.createElement("div"); t.className = "toast ok"; t.textContent = "✓ " + msg; document.body.append(t); setTimeout(() => t.remove(), ms); }
 function toast(msg, ms = 3200) { const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.append(t); setTimeout(() => t.remove(), ms); }
 function fmtSize(n) { if (!n) return ""; if (n > 1e6) return (n / 1e6).toFixed(1) + " Mo"; return Math.round(n / 1e3) + " ko"; }
 
@@ -544,7 +553,7 @@ function showErr(msg) { const b = document.getElementById("errbar"); if (!b) ret
 window.addEventListener("error", e => showErr((e.message || "") + (e.filename ? " @" + (e.lineno || "") : "")));
 window.addEventListener("unhandledrejection", e => { const r = e.reason; showErr(r?.message || r?.code || String(r)); });
 /* ============ version ============ */
-const APP_VERSION = "0.1.71";
+const APP_VERSION = "0.1.72";
 const PHOTO_CM = 5.5; // 3 photos par ligne sur A4 (17 cm utiles)
 /* ============ mode bureau (application Windows) ============ */
 const DESKTOP = !!(window.dtgDesktop && window.dtgDesktop.isDesktop);
@@ -1354,14 +1363,23 @@ async function draftAll() {
 }
 
 /* ============ dossier open ============ */
-async function openDossier(ref) {
+async function openDossier(ref, opts = {}) {
   ref = String(ref || "").trim().toUpperCase(); if (!ref) return;
+  if (S.d && slugOf(S.d.ref) !== slugOf(ref)) { if (!(await finishDossier())) return; S.restore = null; S.d = null; S.slug = null; renderRestoreBar(); }
   S.busy = "open"; S.log = []; renderSources();
   const reset = () => { S.imgs = {}; S.calHits = null; S.betProposal = null; S.chaps = {}; S.transcripts = {}; S.docs = {}; S.photos = new Map(); S.selPhotos.clear(); };
   const adopt = (slug, got) => { reset(); S.slug = slug; S.d = got.d; S.chaps = got.chaps || {}; logLine("Dossier repris : " + S.d.ref, "ok"); };
   try {
     let slug = slugOf(ref);
-    const got = await Store.load(slug);
+    let got = await Store.load(slug);
+    if (DESKTOP && !opts.skipLock) {
+      const lk = await acquireLock(ref, got?.d?.meta?.dtgPath);
+      if (!lk) { S.busy = null; recentCache = null; renderAll(); return; }
+      // le fichier .dtg a été enregistré après la copie de travail de ce poste (par un collègue) : on reprend le fichier
+      if (lk.mtime && got?.d && !opts.skipFileCheck && lk.mtime > lastSavedOf(got) + 1000) {
+        try { const buf = await window.dtgDesktop.readCurrent(ref); if (await importDtg(buf, ref + ".dtg", { silent: true, noOpen: true, skipLock: true })) { got = await Store.load(slug); logLine("Version la plus récente reprise depuis le fichier " + lk.path, "ok"); } } catch (e) { logLine("Relecture du fichier .dtg impossible : " + (e?.message || e), "er"); }
+      }
+    }
     if (got?.d) adopt(slug, got);
     else {
       reset(); S.slug = null;
@@ -1396,6 +1414,7 @@ async function openDossier(ref) {
     S.sel = S.d.buildings[0]?.chapters[0] || null;
     loadStyleRefs(false).then(renderSources);
     refreshTrashCount();
+    S.fileSig = dossierSig();
   } catch (e) { logLine(e?.code === "nf" ? e.message : mcpMessage(e), "er"); if (!S.d?.src) { S.slug = null; S.d = null; } }
   S.busy = null; recentCache = null; renderAll();
 }
@@ -1607,7 +1626,7 @@ ${d ? `
       <button class="btn primary" id="btnOpen" ${busy ? "disabled" : ""}>${busy === "open" ? '<span class="spin"></span> Recherche…' : "Ouvrir le dossier"}</button>
     </div>
     ${!d && recentCache?.length ? `<h3 class="rtitle">Dossiers récents</h3><div class="recent">${recentCache.map(x => `<button class="rcard" data-ref="${esc(x.ref)}" title="Ouvrir ${esc(x.ref)}${x.updatedAt ? " — dernière sauvegarde " + fmtWhen(x.updatedAt) : ""}"><span class="rimg" data-rimg="${esc(x.slug || slugOf(x.ref))}">${x.meta?.thumb ? `<img src="${x.meta.thumb}" alt="">` : `<span class="rph">${esc((x.ref || "?").slice(0, 2))}</span>`}${x.meta?.progress != null ? `<span class="rpct">${x.meta.progress}<i>%</i></span>` : ""}</span><b>${esc(x.ref)}</b>${x.meta?.adresse ? `<small class="ra">${esc(x.meta.adresse)}</small>` : ""}${x.meta?.progress != null ? `<span class="rprog">${bar((x.meta.progress || 0) / 100)}</span>` : ""}${x.updatedAt ? `<small class="muted">${fmtWhen(x.updatedAt)}</small>` : ""}</button>`).join("")}</div>` : ""}
-    ${d ? `<div class="row" style="margin-top:10px"><span class="path" id="lastSavedSrc">${S.lastSaved ? "Dernière sauvegarde : " + fmtWhen(S.lastSaved) : ""}</span><span class="spacer"></span><button class="btn small primary" data-save-dtg title="Enregistrer le dossier dans un fichier .dtg (s’ouvre par double-clic avec l’application Atelier DTG)">Enregistrer le fichier .dtg</button><button class="btn small" data-close-dossier>Changer de dossier</button></div>` : `<div class="row" style="margin-top:10px"><label class="btn small" for="dtgpick">Ouvrir un fichier .dtg</label><span class="hint">Fichier .dtg (ou .dtg.zip) enregistré depuis l’atelier ou l’application Windows.</span></div>`}
+    ${d ? `<div class="row" style="margin-top:10px"><span class="path" id="lastSavedSrc">${S.lastSaved ? "Dernière sauvegarde : " + fmtWhen(S.lastSaved) : ""}</span><span class="spacer"></span><button class="btn small primary" data-save-dtg title="Enregistrer le dossier dans un fichier .dtg (s’ouvre par double-clic avec l’application Atelier DTG)">Enregistrer le fichier .dtg</button><button class="btn small" data-close-dossier>Changer de dossier</button></div>${DESKTOP ? `<div class="card" style="margin-top:10px"><b>Sauvegardes</b><p class="path" style="margin:4px 0 0">Les 5 derniers enregistrements du fichier .dtg. Ouvrir une sauvegarde ne remplace pas le fichier actuel : le remplacement n’a lieu qu’à l’enregistrement, après confirmation.</p><div id="bkList" class="bklist"><span class="path">Chargement…</span></div></div>` : ""}` : `<div class="row" style="margin-top:10px"><label class="btn small" for="dtgpick">Ouvrir un fichier .dtg</label><span class="hint">Fichier .dtg (ou .dtg.zip) enregistré depuis l’atelier ou l’application Windows.</span></div>`}
     ${Store.local && Store.db === null ? `<div class="banner warn"><b>Enregistrement local</b>Le stockage partagé n’est pas disponible : le travail est enregistré dans ce navigateur uniquement.</div>` : ""}
   </div></div>
 ` : `
@@ -1700,6 +1719,7 @@ ${d ? `
   ri?.addEventListener("keydown", e => { if (e.key === "Enter") openDossier(ri.value); });
   $("#btnOpen", v)?.addEventListener("click", () => openDossier(ri.value));
   $("#btnNew", v)?.addEventListener("click", () => newDtgDialog());
+  if (d && DESKTOP) fillBackups();
   $$(".recent [data-ref]", v).forEach(b => b.onclick = () => openDossier(b.dataset.ref));
   if (Store.db) $$("[data-rimg]", v).forEach(async sp => { const x = recentCache.find(r => (r.slug || slugOf(r.ref)) === sp.dataset.rimg); if (!x?.meta?.thumb || x.meta.thumb.length > 9000) return; try { const s = await Store.db.doc("dossiers/" + sp.dataset.rimg + "/images/dossier_photo").get(); const u = s.exists ? (s.data() || {}).data : null; if (u) sp.innerHTML = `<img src="${u}" alt="">`; } catch {} });
   $("#btnLinkDbx", v)?.addEventListener("click", linkDropboxVisit);
@@ -3674,19 +3694,37 @@ async function buildDtgBlob() {
   z.file("LISEZMOI.txt", "Dossier de l'Atelier DTG — Rémi Thollet Architecte.\r\nOuvrir avec l'application Atelier DTG (double-clic).\r\nContenu : dossier.json (rédaction, coûts, PPPT), images/ (plans, localisation, photos), miniature.jpg.\r\nLes photos de visite restent dans le dossier RV1 de la Dropbox.\r\n");
   return await z.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 }, mimeType: "application/octet-stream" });
 }
-async function saveDtgFile() {
-  if (!S.d) return;
+async function saveDtgFile(opts = {}) {
+  if (!S.d) return "none";
+  if (S.restore) {   // une sauvegarde ancienne est ouverte : confirmer avant de remplacer le fichier actuel
+    const r = await ask("Vous avez ouvert la sauvegarde enregistrée " + fmtWhen(S.restore.savedAt) + (S.restore.by ? " (" + S.restore.by + ")" : "") + ". L’enregistrer remplacera le fichier actuel « " + S.d.ref + ".dtg ».", [["Enregistrer et remplacer le fichier actuel", "save"], ["Annuler et quitter sans enregistrer", "discard"]]);
+    if (r === "discard") { await leaveRestore(!!opts.closing); return "discarded"; }
+    if (r !== "save") return "stay";
+  }
   try {
     const blob = await buildDtgBlob(); const fname = S.d.ref + ".dtg";
-    if (DESKTOP && window.dtgDesktop.saveDtg) { const r = await window.dtgDesktop.saveDtg(fname, new Uint8Array(await blob.arrayBuffer()), S.d.src?.op || ""); if (r?.path) { S.d.meta.dtgPath = r.path; queueSave("d"); toast("Enregistré : " + r.path); } return; }
+    if (DESKTOP && window.dtgDesktop.saveDtg) {
+      const changed = !!S.restore || dossierSig() !== S.fileSig;   // historique : seulement si le contenu a changé
+      let r; try { r = await window.dtgDesktop.saveDtg(fname, new Uint8Array(await blob.arrayBuffer()), S.d.src?.op || "", S.d.meta.dtgPath || "", changed); }
+      catch (e) { toast("Enregistrement impossible : " + (e?.message || e?.code), 8000); return "error"; }
+      if (!r?.path) return "cancelled";
+      S.d.meta.dtgPath = r.path; S.fileSig = dossierSig(); queueSave("d");
+      if (S.restore) { S.restore = null; renderRestoreBar(); }
+      if (!opts.closing) okToast("Enregistré : " + r.path, 4000);
+      if (S.tab === "sources") fillBackups();
+      return "saved";
+    }
     // claude.ai n'autorise pas l'extension .dtg au téléchargement : on enregistre en .dtg.zip (même contenu)
     const dl = await CAP.downloads;
-    if (!dl) { toast("Le téléchargement n’est pas disponible dans cette vue."); return; }
-    try { const r = await dl.save({ filename: S.d.ref + ".dtg.zip", data: blob }); if (r?.status === "saved") toast("Enregistré en « " + S.d.ref + ".dtg.zip ». Pour l’ouvrir d’un double-clic avec l’application Windows, renommez-le en « " + fname + " » (supprimez « .zip »).", 9000); }
+    if (!dl) { toast("Le téléchargement n’est pas disponible dans cette vue."); return "error"; }
+    try { const r = await dl.save({ filename: S.d.ref + ".dtg.zip", data: blob }); if (r?.status === "saved") { toast("Enregistré en « " + S.d.ref + ".dtg.zip ». Pour l’ouvrir d’un double-clic avec l’application Windows, renommez-le en « " + fname + " » (supprimez « .zip »).", 9000); return "saved"; } }
     catch (e) { if (e?.code !== "declined" && e?.code !== "cancelled") toast("Enregistrement impossible : " + (e?.message || e?.code)); }
-  } catch (e) { console.error(e); toast("Enregistrement .dtg impossible : " + (e?.message || e)); }
+    return "cancelled";
+  } catch (e) { console.error(e); toast("Enregistrement .dtg impossible : " + (e?.message || e)); return "error"; }
 }
-async function importDtg(buf, name) {
+// opts : path (chemin du fichier sur le poste), silent (remplace la copie de travail sans question), noOpen, skipLock
+async function importDtg(buf, name, opts = {}) {
+  let prevD, prevSlug;
   try {
     const JSZip = await zipLib(); const z = await JSZip.loadAsync(buf);
     const jf = z.file("dossier.json"); if (!jf) throw new Error("fichier .dtg invalide (dossier.json absent)");
@@ -3694,22 +3732,96 @@ async function importDtg(buf, name) {
     if (doc.format !== DTG_FORMAT) throw new Error("ce fichier n’est pas un dossier de l’Atelier DTG");
     if (doc.version > DTG_VERSION) toast("Ce fichier a été créé par une version plus récente de l’atelier.");
     const ref = doc.ref || doc.dossier?.ref; const slug = slugOf(ref);
+    if (!opts.silent) {
+      if (S.d && slugOf(S.d.ref) !== slug) { if (!(await finishDossier())) return; S.restore = null; S.d = null; S.slug = null; renderRestoreBar(); }
+      if (DESKTOP && !opts.skipLock && !(await acquireLock(ref, opts.path))) return;
+    }
     const exist = await Store.load(slug).catch(() => null);
-    if (exist?.d) {
+    if (exist?.d && !opts.silent) {
       const when = exist.d.updatedAt ? fmtWhen(exist.d.updatedAt) : "?"; const fw = doc.savedAt ? fmtWhen(Date.parse(doc.savedAt)) : "?";
       const r = await ask("Le dossier " + ref + " existe déjà dans l’atelier (sauvegardé " + when + "). Le fichier " + (name || "") + " date de " + fw + ". Remplacer par le contenu du fichier ?", [["Remplacer", "y"], ["Ouvrir la version de l’atelier", "o"], ["Annuler", "n"]]);
-      if (r === "o") { await openDossier(ref); return ref; } if (r !== "y") return;
-      for (const id of Object.keys(exist.chaps || {})) await Store.deleteChapter(slug, id);
+      if (r === "o") { await openDossier(ref, { skipFileCheck: true }); return ref; } if (r !== "y") return;
     }
-    const prev = S.slug; S.slug = slug;
+    clearTimeout(pending.t); pending.c.clear(); pending.d = null;
+    prevD = S.d; prevSlug = S.slug; S.d = null;   // plus d'enregistrement automatique de l'état précédent pendant l'écriture
+    if (exist?.d) for (const id of Object.keys(exist.chaps || {})) await Store.deleteChapter(slug, id);
+    S.slug = slug;
     const d = doc.dossier; d.slug = slug; await Store.saveDossier(slug, d);
     for (const c of doc.chapitres || []) await Store.saveChapter(slug, c);
     S.imgs = {}; for (const [k, path] of Object.entries(doc.images || {})) { const f = z.file(path); if (f) { const b64 = await f.async("base64"); await setImg(k, "data:image/jpeg;base64," + b64); } }
-    for (const it of doc.corbeille || []) { try { await Store.trashAdd(slug, it); } catch {} }
-    S.slug = prev; S.d = null; S.chaps = {};
+    if (!opts.silent) for (const it of doc.corbeille || []) { try { await Store.trashAdd(slug, it); } catch {} }
+    S.slug = prevSlug; S.d = null; S.chaps = {}; prevD = undefined;
+    if (opts.noOpen) return ref;
     toast("Fichier " + (name || ref + ".dtg") + " ouvert.");
-    await openDossier(ref); return ref;
-  } catch (e) { console.error(e); toast("Ouverture impossible : " + (e?.message || e), 7000); }
+    await openDossier(ref, { skipFileCheck: true }); return ref;
+  } catch (e) { console.error(e); if (prevD !== undefined) { S.d = prevD; S.slug = prevSlug; } toast("Ouverture impossible : " + (e?.message || e), 7000); }
+}
+/* ---------- verrou, fermeture et sauvegardes (application Windows) ---------- */
+function dossierSig() { if (!S.d) return ""; const { updatedAt, timeMs, inv, ...d } = S.d; const meta = { ...(d.meta || {}) }; delete meta.dtgPath; return JSON.stringify([{ ...d, meta }, Object.keys(S.chaps).sort().map(k => { const { updatedAt: u, ...c } = S.chaps[k] || {}; return c; })]); }
+const lastSavedOf = got => Math.max(got?.d?.updatedAt || 0, ...Object.values(got?.chaps || {}).map(c => c.updatedAt || 0));
+// Réserve le fichier .dtg pour ce poste. Renvoie null si un autre utilisateur l'a ouvert.
+async function acquireLock(ref, path) {
+  if (!DESKTOP || !window.dtgDesktop.lock) return {};
+  let r; try { r = await window.dtgDesktop.lock(ref, path || "", false); } catch (e) { toast("Verrou du fichier impossible : " + (e?.message || e), 6000); return {}; }
+  if (!r?.locked) return r || {};
+  if (!r.stale) { await ask("Le DTG " + ref + " est déjà ouvert par " + r.by + " depuis " + fmtWhen(r.since) + ". Il ne peut pas être ouvert par deux personnes en même temps : réessayez quand il aura été fermé.", [["OK", ""]]); return null; }
+  const c = await ask("Le DTG " + ref + " est marqué comme ouvert par " + r.by + ", mais sans activité depuis " + fmtWhen(r.beat) + " (application sans doute fermée brutalement). Forcer l’ouverture ?", [["Forcer l’ouverture", "y"], ["Annuler", ""]]);
+  if (c !== "y") return null;
+  try { r = await window.dtgDesktop.lock(ref, path || "", true); } catch { return null; }
+  return r?.locked ? null : r;
+}
+// Fermeture du dossier (changement de dossier ou fermeture de l'application) : enregistrement du .dtg puis libération du verrou.
+async function finishDossier(quitting) {
+  if (!S.d) return true;
+  const ref = S.d.ref;
+  if (pending.c.size || pending.d) { clearTimeout(pending.t); await flushSave(); }
+  if (!DESKTOP) return true;
+  const r = await saveDtgFile({ closing: true });
+  if (r === "stay") return false;
+  if (r === "saved") { okToast("Fichier " + ref + ".dtg enregistré", 2500); if (quitting) await sleep(1300); }
+  try { await window.dtgDesktop.unlock(ref); } catch {}
+  return true;
+}
+window.dtgBeforeClose = async () => { try { return await finishDossier(true); } catch (e) { console.error(e); return true; } };
+window.dtgLockLost = info => { if (S.d && slugOf(S.d.ref) === slugOf(info.ref)) { const m = "Attention : le DTG " + info.ref + " a été ouvert par " + info.by + ". Vos prochaines modifications ne pourront pas être enregistrées dans le fichier."; logLine(m, "er"); toast(m, 15000); } };
+function renderRestoreBar() {
+  const el = $("#restorebar"); if (!el) return;
+  if (!S.d || !S.restore) { el.classList.add("hidden"); el.innerHTML = ""; return; }
+  el.innerHTML = `<b>Sauvegarde ouverte</b><span>Enregistrement ${esc(fmtWhen(S.restore.savedAt))}${S.restore.by ? " — " + esc(S.restore.by) : ""}. Le fichier actuel n’est pas remplacé tant que vous n’enregistrez pas.</span><span class="spacer" style="flex:1"></span><button class="btn small" id="rbSave">Enregistrer et remplacer</button><button class="btn small ghost" id="rbBack">Revenir au fichier actuel</button>`;
+  el.classList.remove("hidden");
+  $("#rbSave", el).onclick = () => saveDtgFile();
+  $("#rbBack", el).onclick = () => leaveRestore(false);
+}
+// Quitte la sauvegarde ouverte sans l'enregistrer : la copie de travail reprend l'état d'avant l'ouverture de la sauvegarde.
+async function leaveRestore(closing) {
+  const r = S.restore; if (!r || !S.d) return; const ref = S.d.ref;
+  S.restore = null;
+  await importDtg(r.prev, ref + ".dtg", { silent: true, noOpen: true, skipLock: true });
+  if (closing) { S.d = null; S.slug = null; return; }   // la fermeture se poursuit (déverrouillage)
+  await openDossier(ref, { skipLock: true, skipFileCheck: true });
+  toast("Retour au fichier actuel : la sauvegarde n’a pas été enregistrée.", 5000);
+}
+async function openBackup(id) {
+  if (!S.d || !DESKTOP) return; const b = (S.backups || []).find(x => x.id === id); if (!b) return;
+  const ref = S.d.ref;
+  try {
+    let base = S.restore?.prev;
+    if (!base) { await flushSave(); base = new Uint8Array(await (await buildDtgBlob()).arrayBuffer()); }   // état actuel, conservé en mémoire
+    const buf = await window.dtgDesktop.readBackup(ref, id);
+    if (!(await importDtg(buf, b.id, { silent: true, noOpen: true, skipLock: true }))) return;
+    S.restore = { id, savedAt: b.savedAt, by: b.by, prev: base };
+    await openDossier(ref, { skipLock: true, skipFileCheck: true });
+    toast("Sauvegarde enregistrée " + fmtWhen(b.savedAt) + " ouverte. Le fichier actuel n’est remplacé qu’à l’enregistrement, après confirmation.", 6000);
+  } catch (e) { toast("Ouverture de la sauvegarde impossible : " + (e?.message || e), 7000); }
+}
+async function fillBackups() {
+  const el = $("#bkList"); if (!el || !S.d || !DESKTOP) return;
+  let r; try { r = await window.dtgDesktop.backups(S.d.ref); } catch (e) { el.innerHTML = `<span class="path">Sauvegardes illisibles : ${esc(e?.message || e)}</span>`; return; }
+  S.backups = r.list || [];
+  if (!r.path) { el.innerHTML = `<span class="path">Pas encore de fichier .dtg : les sauvegardes apparaîtront après le premier enregistrement.</span>`; return; }
+  if (!S.backups.length) { el.innerHTML = `<span class="path">Aucune sauvegarde pour l’instant : chaque enregistrement en ajoute une (5 au maximum).</span>`; return; }
+  el.innerHTML = S.backups.map((b, i) => `<div class="bkrow ${S.restore?.id === b.id ? "cur" : ""}"><b>${esc(fmtWhen(b.savedAt))}</b><span class="muted">${esc(b.by || "")}${b.size ? " · " + fmtSize(b.size) : ""}</span>${i === 0 ? `<span class="tag">dernier enregistrement</span>` : ""}<span class="spacer" style="flex:1"></span>${S.restore?.id === b.id ? `<span class="muted">ouverte</span>` : `<button class="btn small" data-bk="${esc(b.id)}">Ouvrir</button>`}</div>`).join("");
+  $$("[data-bk]", el).forEach(x => x.onclick = () => openBackup(x.dataset.bk));
 }
 window.dtgImportBuffer = importDtg;
 window.dtgSaveCurrent = saveDtgFile;
@@ -4083,17 +4195,17 @@ function setTab(t) {
 $$(".tabs [data-tab]").forEach(b => b.onclick = () => setTab(b.dataset.tab));
 $("#btnSaveDtg").onclick = () => saveDtgFile();
 async function closeDossier() {
-  if (pending.c.size || pending.d) { clearTimeout(pending.t); await flushSave(); }
-  S.d = null; S.slug = null; S.chaps = {}; S.sel = null; S.transcripts = {}; S.docs = {}; S.photos = new Map(); S.selPhotos.clear(); S.imgs = {}; S.lastSaved = null; S.log = []; S.drawer = false;
-  recentCache = null; setTab("sources"); renderAll(); showLastSaved();
+  if (!(await finishDossier())) return;
+  S.restore = null; S.backups = null; S.d = null; S.slug = null; S.chaps = {}; S.sel = null; S.transcripts = {}; S.docs = {}; S.photos = new Map(); S.selPhotos.clear(); S.imgs = {}; S.lastSaved = null; S.log = []; S.drawer = false;
+  recentCache = null; setTab("sources"); renderAll(); showLastSaved(); renderRestoreBar();
 }
 $("#btnClose").onclick = closeDossier;
 document.addEventListener("click", e => { if (e.target.closest && e.target.closest("[data-save-dtg]")) saveDtgFile(); });
-$("#dtgpick").addEventListener("change", async e => { const f = e.target.files[0]; e.target.value = ""; if (f) importDtg(await f.arrayBuffer(), f.name); });
+$("#dtgpick").addEventListener("change", async e => { const f = e.target.files[0]; e.target.value = ""; if (f) { const p = DESKTOP && window.dtgDesktop.pathOf ? window.dtgDesktop.pathOf(f) : ""; const ref = await importDtg(await f.arrayBuffer(), f.name, { path: p }); if (ref && p && window.dtgDesktop?.remember) window.dtgDesktop.remember(ref, p); } });
 document.addEventListener("click", e => { if (e.target.closest && e.target.closest("[data-close-dossier]")) closeDossier(); });
 $("#btnPending").onclick = () => openIdentify(pendingTx(), 0);
 function renderAll() {
-  tickTimer(true);
+  tickTimer(true); renderRestoreBar();
   const rc = $("#refchip"); if (S.d) { rc.textContent = S.d.ref; rc.classList.remove("hidden"); } else rc.classList.add("hidden");
   $("#btnClose").classList.toggle("hidden", !S.d); $("#btnSaveDtg").disabled = !S.d;
   const pn = S.d ? pendingTx().length : 0; const bp = $("#btnPending");

@@ -18,7 +18,7 @@ publiée sur claude.ai, en local sur chaque poste.
 - Un double-clic sur un fichier `.dtg` ouvre l'application sur le dossier (association créée par l'installateur).
 - **Fichier › Enregistrer le dossier (Ctrl+S)** ou le bouton « Enregistrer .dtg » : la première fois, l'application
   propose le dossier `02 - ETUDE` de l'opération dans la Dropbox ; ensuite elle réenregistre au même endroit.
-  L'ancienne version est conservée en `.dtg.bak`.
+  Chaque enregistrement est aussi copié dans l'historique (voir « Verrou, fermeture et sauvegardes »).
 - Format : archive ZIP contenant
   - `dossier.json` : `{ format: "agoa-dtg", version: 1, savedAt, app, ref, dossier, chapitres[], images{}, corbeille[] }`
   - `images/` : photo de l'immeuble, plans et localisations des bâtiments (JPEG)
@@ -35,7 +35,6 @@ publiée sur claude.ai, en local sur chaque poste.
 
 ## Limites connues de cette version de test
 - Google Agenda n'est pas relié : saisir la date de visite.
-- Pas encore de verrou si deux personnes ouvrent le même `.dtg` (prévu : fichier `.lock`).
 - Le texte de l'IA s'affiche d'un bloc (pas en continu).
 - Polices Montserrat chargées depuis Google Fonts (sinon police de remplacement).
 - Application non signée numériquement.
@@ -67,3 +66,14 @@ Sans dossier ouvert : **Créer un DTG** (saisie de la référence), **Ouvrir un 
 Au démarrage, l'application reprend les connexions saisies dans **AGOA Launcher > CONNEXIONS** : clé Ragic, clé Claude et compte Google
 (à condition que la connexion Google du launcher inclue l'autorisation Google Agenda). Ces valeurs ne sont pas recopiées dans les paramètres du poste ;
 sans launcher, les écrans de saisie habituels restent utilisables.
+
+## Verrou, fermeture et sauvegardes (0.1.72)
+- **Verrou** : à l'ouverture d'un `.dtg`, l'application crée `REF.dtg.lock` à côté du fichier (synchronisé par la Dropbox) avec le nom
+  de l'utilisateur et du poste, mis à jour chaque minute. Un autre poste qui ouvre le même DTG reçoit le message « déjà ouvert par … ».
+  Sans signe de vie depuis 15 min (application fermée brutalement), l'ouverture peut être forcée. Le verrou est retiré à la fermeture.
+- **Enregistrement à la fermeture** : en changeant de dossier ou en fermant l'application, le `.dtg` est enregistré automatiquement
+  (pop-up vert de confirmation). À l'ouverture, si le fichier `.dtg` est plus récent que la copie de travail du poste, c'est le fichier qui est repris.
+- **Historique** : les 5 derniers enregistrements sont conservés dans `Sauvegardes DTG\REF\` à côté du `.dtg` (fichiers `.dtgsav`,
+  une sauvegarde n'est ajoutée que si le contenu a changé). Ils sont listés dans l'onglet **Options**.
+- **Ouvrir une sauvegarde** ne remplace pas le fichier actuel. À l'enregistrement (manuel ou à la fermeture), l'application demande
+  « Enregistrer et remplacer le fichier actuel » ou « Annuler et quitter sans enregistrer » (retour à l'état d'avant l'ouverture de la sauvegarde).

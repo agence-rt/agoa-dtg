@@ -81,7 +81,10 @@ window.dtgDesktop = {
   version: (() => { try { return ipcRenderer.sendSync("app:version"); } catch { return ""; } })(),
   readFile: p => call("file:readDropbox", p),
   readAbs: p => call("file:readAbs", p), scanAbs: d => call("file:scanAbs", d), pathOf: f => { try { return webUtils.getPathForFile(f) || ""; } catch { return ""; } },
-  saveDtg: (fname, buf, opDisplay) => call("dtg:save", { fname, buf, opDisplay }),
+  saveDtg: (fname, buf, opDisplay, pathHint, backup) => call("dtg:save", { fname, buf, opDisplay, pathHint, backup }),
+  lock: (ref, path, force) => call("dtg:lock", { ref, path, force: !!force }), unlock: ref => call("dtg:unlock", { ref }),
+  remember: (ref, path) => call("dtg:remember", { ref, path }).catch(() => {}),
+  readCurrent: ref => call("dtg:readCurrent", { ref }), backups: ref => call("dtg:backups", { ref }), readBackup: (ref, id) => call("dtg:readBackup", { ref, id }),
   cfgGet: () => call("cfg:get"), cfgSet: c => call("cfg:set", c), pickDropbox: () => call("cfg:pickDropbox"), testAI: () => call("cfg:testAI"), testRagic: () => call("cfg:testRagic"), pdfFromHtml: html => call("pdf:render", html), openSettings: () => call("app:openSettings"), googleInfo: () => call("google:info"), 
 };
 
@@ -89,5 +92,6 @@ window.dtgDesktop = {
 ipcRenderer.on("open-dtg", async (e, { name, buf, path }) => {
   for (let i = 0; i < 100 && !window.dtgImportBuffer; i++) await new Promise(r => setTimeout(r, 100));
   await ready;
-  if (window.dtgImportBuffer) { const ref = await window.dtgImportBuffer(new Uint8Array(buf).buffer, name); if (ref) call("dtg:remember", { ref, path }).catch(() => {}); }
+  if (window.dtgImportBuffer) { const ref = await window.dtgImportBuffer(new Uint8Array(buf).buffer, name, { path }); if (ref) call("dtg:remember", { ref, path }).catch(() => {}); }
 });
+ipcRenderer.on("dtg-lock-lost", (e, info) => { if (window.dtgLockLost) window.dtgLockLost(info); });
