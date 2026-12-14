@@ -565,7 +565,7 @@ function showErr(msg) { const b = document.getElementById("errbar"); if (!b) ret
 window.addEventListener("error", e => showErr((e.message || "") + (e.filename ? " @" + (e.lineno || "") : "")));
 window.addEventListener("unhandledrejection", e => { const r = e.reason; showErr(r?.message || r?.code || String(r)); });
 /* ============ version ============ */
-const APP_VERSION = "0.1.82";
+const APP_VERSION = "0.1.83";
 const PHOTO_CM = 5.5; // 3 photos par ligne sur A4 (17 cm utiles)
 /* ============ mode bureau (application Windows) ============ */
 const DESKTOP = !!(window.dtgDesktop && window.dtgDesktop.isDesktop);
@@ -4114,15 +4114,17 @@ async function exportPDF(only, lay, opts) {
     // ---- PPPT
     if (data.pppt) {
       const P = data.pppt; const colL = { court: "Court terme", moyen: "Moyen terme", long: "Long terme", "": "Non planifié" }; const TC = { court: "#D0201A", moyen: "#1F6FC5", long: "#2C7A4B", "": "#444" };
+      const DPEI = {};   // étiquettes DPE (flèches colorées A→G) dessinées en PNG pour un rendu fidèle à l'export PDF
+      const dpeIco = (c, h = 16, w = 30, faded = false) => { const col = DPE.find(x => x[0] === c)?.[1]; if (!col) return esc(c || "—"); const k = c + "|" + w + "|" + h; if (!DPEI[k]) { const s = 4, W = w * s, H = h * s, tip = Math.min(H / 2, W * 0.3), cv = document.createElement("canvas"); cv.width = W; cv.height = H; const x = cv.getContext("2d"); x.fillStyle = col; x.beginPath(); x.moveTo(0, 0); x.lineTo(W - tip, 0); x.lineTo(W, H / 2); x.lineTo(W - tip, H); x.lineTo(0, H); x.closePath(); x.fill(); x.fillStyle = c === "D" ? "#333" : "#fff"; x.font = `bold ${Math.round(H * 0.66)}px Montserrat, Arial, sans-serif`; x.textBaseline = "middle"; x.textAlign = "left"; x.fillText(c, H * 0.3, H * 0.54); DPEI[k] = cv.toDataURL("image/png"); } return `<img src="${DPEI[k]}" alt="Classe ${c}" width="${w}" height="${h}" style="display:inline-block;vertical-align:middle;width:${w}px;height:${h}px;${faded ? "opacity:.3;" : ""}">`; };
       newPage("PROJET DE PLAN PLURIANNUEL DE TRAVAUX", "SYNTHÈSE", true); mark("PROJET DE PLAN PLURIANNUEL DE TRAVAUX", 0);
       place(el(`<h1 class="pbt">PROJET DE PLAN PLURIANNUEL DE TRAVAUX</h1>`));
       mark("Synthèse par bâtiment", 1, tableKeep(`<th>Bâtiment</th>${P.cols.map(t => `<th class="n" style="color:${TC[t]}">${colL[t]}</th>`).join("")}<th class="n">Total TTC</th>`,
-        P.matrix.map(m => `<tr><td><b>${esc(m.bname)}</b>${m.dpe ? ` (DPE ${m.dpe})` : ""}</td>${P.cols.map(t => `<td class="n" style="color:${TC[t]}">${m.v[t] ? fmtE(m.v[t]) : "—"}</td>`).join("")}<td class="n"><b>${fmtE(m.tot)}</b></td></tr>`)
+        P.matrix.map(m => `<tr><td><b>${esc(m.bname)}</b>${m.dpe ? ` <span style="margin-left:6px;font-size:8pt;color:#666">DPE</span> ${dpeIco(m.dpe, 16, 30)}` : ""}</td>${P.cols.map(t => `<td class="n" style="color:${TC[t]}">${m.v[t] ? fmtE(m.v[t]) : "—"}</td>`).join("")}<td class="n"><b>${fmtE(m.tot)}</b></td></tr>`)
           .concat([`<tr class="tot"><td>TOTAL</td>${P.cols.map(t => `<td class="n" style="color:${TC[t]}">${fmtE(P.matrix.reduce((s, m) => s + m.v[t], 0))}</td>`).join("")}<td class="n">${fmtE(P.grand)}</td></tr>`]), "Synthèse par bâtiment", "", `<div class="psec">SYNTHÈSE PAR BÂTIMENT</div>`));
       const TT = { court: "#D0201A", moyen: "#1F6FC5", long: "#2C7A4B", "": "#D0201A" }, TCL = { court: "tr", moyen: "tb", long: "tg", "": "tr" };
       for (const [bi, b] of P.byB.entries()) {
         if (bi > 0) newPage("PROJET DE PLAN PLURIANNUEL DE TRAVAUX", "SYNTHÈSE", true);
-        const bTitle = `<div class="psec" style="margin-top:18px">${esc(b.bname)}${b.dpe ? ` <span style="font-weight:400;font-size:9pt">· DPE ${esc(b.dpe)}</span>` : ""}</div>`;
+        const bTitle = `<div class="psec" style="margin-top:18px;display:flex;align-items:center;gap:8px">${esc(b.bname)}${b.dpe ? ` <span style="font-weight:400;font-size:9pt;color:#666">DPE</span>${dpeIco(b.dpe, 18, 34)}` : ""}</div>`;
         if (!b.terms.length) { place(el(bTitle)); mark(b.bname, 1); }
         for (const [ti, t] of b.terms.entries()) {
           let n = 0; const rows = t.lines.map(l => `<tr><td>${++n}</td><td>${esc(l.loc)}</td><td>${esc(l.des)}</td><td class="gain">${esc(l.gain)}</td><td class="sc">${esc(String(l.scen || "").replace(/Projet /g, "P"))}</td><td class="n">${fmtE(l.tot)}</td><td class="ppt"><span class="pbx" data-amt="${Math.round(l.tot || 0)}" data-g="${bi}" data-t="${bi}_${ti}"></span></td></tr>`);
@@ -4145,8 +4147,6 @@ async function exportPDF(only, lay, opts) {
       }
       newPage("PROJET DE PLAN PLURIANNUEL DE TRAVAUX", "SCÉNARIOS D’AMÉLIORATION", true); mark("SCÉNARIOS D’AMÉLIORATION THERMIQUE", 0);
       place(el(`<h1 class="pbt" style="color:#7030A0">SCÉNARIOS D’AMÉLIORATION THERMIQUE</h1>`));
-      const DPEI = {};   // étiquettes DPE (flèches colorées A→G) dessinées en PNG pour un rendu fidèle à l'export PDF
-      const dpeIco = (c, h = 16, w = 30, faded = false) => { const col = DPE.find(x => x[0] === c)?.[1]; if (!col) return esc(c || "—"); const k = c + "|" + w + "|" + h; if (!DPEI[k]) { const s = 4, W = w * s, H = h * s, tip = Math.min(H / 2, W * 0.3), cv = document.createElement("canvas"); cv.width = W; cv.height = H; const x = cv.getContext("2d"); x.fillStyle = col; x.beginPath(); x.moveTo(0, 0); x.lineTo(W - tip, 0); x.lineTo(W, H / 2); x.lineTo(W - tip, H); x.lineTo(0, H); x.closePath(); x.fill(); x.fillStyle = c === "D" ? "#333" : "#fff"; x.font = `bold ${Math.round(H * 0.66)}px Montserrat, Arial, sans-serif`; x.textBaseline = "middle"; x.textAlign = "left"; x.fillText(c, H * 0.3, H * 0.54); DPEI[k] = cv.toDataURL("image/png"); } return `<img src="${DPEI[k]}" alt="Classe ${c}" width="${w}" height="${h}" style="display:inline-block;vertical-align:middle;width:${w}px;height:${h}px;${faded ? "opacity:.3;" : ""}">`; };
       const sets = scenSets(P), multiB = P.scenMode !== "bat" && P.scenB.length > 1;
       const recapHead = `<th style="width:20%">Scénario</th><th class="n" style="width:22%">Estimatif TTC</th><th style="width:20%">Classe visée</th><th>Gain énergétique</th>`;
       const recapRows = set => set.scen.filter(scUsed).flatMap(s => [`<tr><td class="sc"><b>${s.name}</b></td><td class="n"><b>${fmtE(s.total)}</b></td><td>${dpeIco(s.classe, 18, 34)}</td><td class="sc">${gainHtml(s.gainPct) || "En attente de l’étude thermique"}</td></tr>`].concat(multiB && s.groups.length > 1 ? s.groups.map(g => `<tr class="vrec"><td>${esc(g.bname)}</td><td class="n">${fmtE(g.sub)}</td><td colspan="2">${s.total ? Math.round(100 * g.sub / s.total) : 0} % du scénario</td></tr>`) : []));
@@ -4157,7 +4157,7 @@ async function exportPDF(only, lay, opts) {
         if (set.bid) { if (si > 0) newPage("PROJET DE PLAN PLURIANNUEL DE TRAVAUX", "SCÉNARIOS D’AMÉLIORATION", true); mark(set.bname, 1, tableKeep(recapHead, recapRows(set), "Scénarios " + set.bname, "", `<div class="psec" style="color:#7030A0;margin-top:6px;font-size:12pt">${esc(set.bname.toUpperCase())}</div>${perf}`)); }
         else { if (perf) place(el(perf)); tableKeep(recapHead, recapRows(set)); }
         for (const s of set.scen.filter(s => s.lines.length)) {
-          const rows = set.bid ? s.lines.map(lineRow) : s.groups.flatMap(g => [`<tr class="vgrp"><td colspan="5">${esc(g.bname.toUpperCase())}<span>${g.dpe ? " · DPE " + esc(g.dpe) : ""} · ${g.lines.length} ligne${g.lines.length > 1 ? "s" : ""}</span></td></tr>`].concat(g.lines.map(lineRow), [`<tr class="vsub"><td colspan="4">Sous-total ${esc(g.bname)}</td><td class="n">${fmtE(g.sub)}</td></tr>`]));
+          const rows = set.bid ? s.lines.map(lineRow) : s.groups.flatMap(g => [`<tr class="vgrp"><td colspan="5">${esc(g.bname.toUpperCase())}<span>${g.dpe ? " · DPE " + dpeIco(g.dpe, 13, 26) : ""} · ${g.lines.length} ligne${g.lines.length > 1 ? "s" : ""}</span></td></tr>`].concat(g.lines.map(lineRow), [`<tr class="vsub"><td colspan="4">Sous-total ${esc(g.bname)}</td><td class="n">${fmtE(g.sub)}</td></tr>`]));
           rows.push(`<tr class="tot"><td colspan="4">Total ${set.bid ? esc(set.bname) + " — " : ""}${s.name}</td><td class="n">${fmtE(s.total)}</td></tr>`);
           const kpg = tableKeep(projHead, rows, s.name, "", `<div class="psec" style="color:#7030A0;margin-top:18px">${set.bid ? esc(set.bname.toUpperCase()) + " — " : ""}${esc(s.name.toUpperCase())}${s.classe ? " — classe visée " + dpeIco(s.classe, 16, 30) : ""}${s.gainPct ? " — gain " + gainHtml(s.gainPct) : ""}</div>`);
           if (!set.bid) mark(s.name, 1, kpg);
