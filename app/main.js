@@ -242,9 +242,11 @@ ipcMain.handle("dtg:save", wrap(async ({ fname, buf, opDisplay, pathHint, backup
   }
   const l = readLock(target);   // nouveau fichier ou fichier repris : vérifier que personne d'autre ne l'a ouvert
   if (l && !isMine(l) && held.get(ref) !== target && Date.now() - (l.beat || 0) < LOCK_STALE) throw { code: "locked", message: "Le fichier " + path.basename(target) + " est ouvert par " + lockWho(l) + " : enregistrement impossible." };
+  // historique : la version précédente du fichier est conservée avant d'être remplacée
+  if (backup !== false && fs.existsSync(target)) try { addBackup(ref, target); } catch (e) { console.error("Sauvegarde de l'historique impossible", e); }
   const tmp = target + ".tmp"; fs.writeFileSync(tmp, Buffer.from(buf)); fs.renameSync(tmp, target);
   rememberPath(ref, target); takeLock(ref, target);
-  if (backup !== false) try { addBackup(ref, target); } catch (e) { console.error("Sauvegarde de l'historique impossible", e); }
+  try { setCurrentInfo(ref, target); } catch {}
   return { path: target, mtime: fs.statSync(target).mtimeMs };
 }));
 
@@ -292,18 +294,25 @@ ipcMain.handle("dtg:readCurrent", wrap(async ({ ref }) => { const p = held.get(S
 /* ---------- historique : les 5 derniers enregistrements, dans « Sauvegardes DTG\REF » à côté du .dtg ---------- */
 const KEEP_BACKUPS = 5;
 const backupDir = (ref, p) => path.join(path.dirname(p), "Sauvegardes DTG", ref);
-function readIndex(dir) { try { return JSON.parse(fs.readFileSync(path.join(dir, "index.json"), "utf8")); } catch { return []; } }
+function readIndex(dir) { try { const j = JSON.parse(fs.readFileSync(path.join(dir, "index.json"), "utf8")); return Array.isArray(j) ? j : (j.list || []); } catch { return []; } }
+function readCurrentInfo(dir) { try { const j = JSON.parse(fs.readFileSync(path.join(dir, "index.json"), "utf8")); return Array.isArray(j) ? null : j.current || null; } catch { return null; } }
+function writeIndex(dir, list, current) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "index.json"), JSON.stringify({ current: current || null, list }, null, 1)); }
+// auteur et date de la version actuelle du fichier (reprise dans l'historique quand elle sera remplacée)
+function setCurrentInfo(ref, p) { const dir = backupDir(ref, p); writeIndex(dir, readIndex(dir).filter(x => fs.existsSync(path.join(dir, x.file))), { savedAt: fs.statSync(p).mtimeMs, by: me().name, machine: os.hostname() }); }
 function addBackup(ref, p) {
   const dir = backupDir(ref, p); fs.mkdirSync(dir, { recursive: true });
-  const d = new Date(), z = n => String(n).padStart(2, "0");
+  const cur = readCurrentInfo(dir); const mt = fs.statSync(p).mtimeMs;
+  const known = cur && Math.abs((cur.savedAt || 0) - mt) < 5000;   // auteur connu seulement si le fichier n'a pas changé depuis
+  const d = new Date(mt), z = n => String(n).padStart(2, "0");
   const file = ref + "_" + d.getFullYear() + "-" + z(d.getMonth() + 1) + "-" + z(d.getDate()) + "_" + z(d.getHours()) + "h" + z(d.getMinutes()) + "m" + z(d.getSeconds()) + ".dtgsav";
   fs.copyFileSync(p, path.join(dir, file));
   let idx = readIndex(dir).filter(x => fs.existsSync(path.join(dir, x.file)));
-  idx.unshift({ file, savedAt: Date.now(), by: me().name, machine: os.hostname(), size: fs.statSync(p).size });
+  if (idx.some(x => x.file === file)) return;   // cette version est déjà dans l'historique
+  idx.unshift({ file, savedAt: mt, by: known ? cur.by : "", machine: known ? cur.machine : "", size: fs.statSync(p).size });
   for (const x of idx.slice(KEEP_BACKUPS)) { try { fs.unlinkSync(path.join(dir, x.file)); } catch {} }
   idx = idx.slice(0, KEEP_BACKUPS);
   for (const f of fs.readdirSync(dir)) if (/\.dtgsav$/i.test(f) && !idx.some(x => x.file === f)) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }   // fichiers orphelins
-  fs.writeFileSync(path.join(dir, "index.json"), JSON.stringify(idx, null, 1));
+  writeIndex(dir, idx, cur);
 }
 ipcMain.handle("dtg:backups", wrap(async ({ ref }) => {
   ref = String(ref || "").toUpperCase(); const p = held.get(ref); if (!p) return { path: null, list: [] };
