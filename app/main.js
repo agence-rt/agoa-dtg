@@ -359,7 +359,10 @@ async function dbx(tool, input) {
   if (tool === "search") {
     const q = String(input.query || "").trim(); const results = [];
     const ops = path.join(cfg.dropboxRoot, "Agence T&K", "01-OPERATIONS");
-    if (isDir(ops)) for (const L of fs.readdirSync(ops)) { const d = path.join(ops, L); if (!isDir(d)) continue; for (const n of fs.readdirSync(d)) if (n.toUpperCase() === q.toUpperCase() && isDir(path.join(d, n))) results.push(entry(path.join(d, n))); }
+    // nom de dossier d'opération : égalité exacte, ou à la barre oblique/espace près, ou suivi d'un suffixe (« DESGRAIS1/7 » → « DESGRAIS1-7-75019 »)
+    const norm = t => String(t).toUpperCase().replace(/[\\/\s_]+/g, "-"); const qn = norm(q); const exact = [], near = [];
+    if (isDir(ops)) for (const L of fs.readdirSync(ops)) { const d = path.join(ops, L); if (!isDir(d)) continue; for (const n of fs.readdirSync(d)) { const nn = norm(n); if ((nn === qn || nn.startsWith(qn + "-")) && isDir(path.join(d, n))) (nn === qn ? exact : near).push(entry(path.join(d, n))); } }
+    results.push(...exact, ...near);
     if (/DTG-REF/i.test(q)) { const f = path.join(cfg.dropboxRoot, "Agence T&K", "09 - BDD", "DTG", "REF txt", "DTG-REF.docx"); if (fs.existsSync(f)) results.push(entry(f)); }
     return { results };
   }

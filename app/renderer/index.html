@@ -565,7 +565,7 @@ function showErr(msg) { const b = document.getElementById("errbar"); if (!b) ret
 window.addEventListener("error", e => showErr((e.message || "") + (e.filename ? " @" + (e.lineno || "") : "")));
 window.addEventListener("unhandledrejection", e => { const r = e.reason; showErr(r?.message || r?.code || String(r)); });
 /* ============ version ============ */
-const APP_VERSION = "0.1.81";
+const APP_VERSION = "0.1.82";
 const PHOTO_CM = 5.5; // 3 photos par ligne sur A4 (17 cm utiles)
 /* ============ mode bureau (application Windows) ============ */
 const DESKTOP = !!(window.dtgDesktop && window.dtgDesktop.isDesktop);
@@ -913,13 +913,20 @@ const pick = (list, re) => list.find(e => (e.object_type === "folder" || e.objec
 async function locateDossier(ref) {
   const { code, ind } = parseRef(ref);
   logLine("Recherche de « " + code + " » dans Dropbox…", "run");
-  const res = await dbx("search", { query: code, include_folders: true, filename_only: true, max_results: 100 });
+  const norm = t => String(t).toUpperCase().replace(/[\\/\s_]+/g, "-"), qn = norm(code);   // « DESGRAIS1/7 » ↔ dossier « DESGRAIS1-7-75019 »
+  const res = await dbx("search", { query: qn, include_folders: true, filename_only: true, max_results: 100 });
   // Le dossier d'opération est toujours 01-OPERATIONS/(lettre)/CODE : on le déduit du chemin des résultats
   // (un dossier homonyme peut exister plus bas dans l'arborescence, ex. pièces de PC).
   let root = null;
-  for (const r of (res?.results || [])) {
-    const m = (r.path_display || "").match(/^(.*\/01-OPERATIONS\/\(([^)\/]+)\)\/([^\/]+))/i);
-    if (!m || m[3].toUpperCase() !== code) continue;
+  const hits = (res?.results || []).map(r => ({ r, m: (r.path_display || "").match(/^(.*\/01-OPERATIONS\/\(([^)\/]+)\)\/([^\/]+))/i) })).filter(x => x.m && (norm(x.m[3]) === qn || norm(x.m[3]).startsWith(qn + "-")));
+  hits.sort((a, b) => (norm(b.m[3]) === qn) - (norm(a.m[3]) === qn));
+  const names = [...new Set(hits.map(x => x.m[3]))];
+  if (hits.length && norm(hits[0].m[3]) !== qn && names.length > 1) {   // plusieurs dossiers approchants : demander lequel
+    const v = await ask("Plusieurs dossiers correspondent à « " + code + " ». Lequel ouvrir ?", names.map(n => [n, n]).concat([["Annuler", ""]]));
+    if (!v) throw { code: "nf", message: "Recherche annulée." };
+    hits.splice(0, hits.length, ...hits.filter(x => x.m[3] === v));
+  }
+  for (const { r, m } of hits) {
     const seg = "(" + m[2] + ")/" + m[3];
     const i = (r.path || "").toLowerCase().indexOf(seg.toLowerCase());
     const path = i >= 0 ? r.path.slice(0, i + seg.length) : m[1];
