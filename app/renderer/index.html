@@ -451,6 +451,8 @@ label.btn{ display:inline-flex; align-items:center; cursor:pointer; user-select:
 .pdfpage .pkv{ border-collapse:collapse; width:100%; } .pdfpage .pkv td{ padding:3px 6px 3px 0; vertical-align:top; } .pdfpage .pkv td.k{ font-weight:700; color:#1F4E79; width:38%; }
 .pdfpage .pimgs{ display:flex; gap:22px; justify-content:center; margin:6px 0 14px; } .pdfpage figure{ margin:0; text-align:center; }
 .pdfpage .pimgs img{ border-radius:12px; display:block; margin:0 auto; object-fit:cover; }
+.pdfpage .pobsimg{ text-align:center; margin:8px 0 4px; } .pdfpage .pobsimg img{ border-radius:12px; max-width:100%; height:auto; }
+.bobsimg{ grid-template-columns:minmax(0,440px); margin-top:8px; } .bobsimg .bimg{ min-height:120px; }
 .pdfpage .pphoto img{ border-radius:0; display:block; margin:0 auto; }
 .pdfpage figcaption{ font-size:8.5pt; font-style:italic; color:#444; margin-top:5px; }
 .pdfpage .pbid{ display:flex; gap:16px; align-items:flex-start; margin:0 0 14px; } .pdfpage .bph{ flex:none; width:190px; } .pdfpage .bph img{ width:190px; height:190px; object-fit:cover; border-radius:12px; display:block; } .pdfpage .bdpe{ flex:none; width:130px; } .pdfpage .bdpe img{ width:130px; height:auto; display:block; } .pdfpage .bkv{ flex:1; min-width:0; font-size:9pt; } .pdfpage .bkv .pkv td.k{ width:44%; }
@@ -553,7 +555,7 @@ function showErr(msg) { const b = document.getElementById("errbar"); if (!b) ret
 window.addEventListener("error", e => showErr((e.message || "") + (e.filename ? " @" + (e.lineno || "") : "")));
 window.addEventListener("unhandledrejection", e => { const r = e.reason; showErr(r?.message || r?.code || String(r)); });
 /* ============ version ============ */
-const APP_VERSION = "0.1.72";
+const APP_VERSION = "0.1.73";
 const PHOTO_CM = 5.5; // 3 photos par ligne sur A4 (17 cm utiles)
 /* ============ mode bureau (application Windows) ============ */
 const DESKTOP = !!(window.dtgDesktop && window.dtgDesktop.isDesktop);
@@ -3223,7 +3225,7 @@ function renderBuilding(b) {
     <p class="muted" style="margin:0">Informations de base reprises en tête du bâtiment dans l’export Word.</p>
     <div class="bhead"><div class="bhph">${slot("photo", "Photo du bâtiment")}</div><div class="bhdpe"><b>Étiquette énergétique</b><p class="hint" style="margin:2px 0 0">Classe DPE du bâtiment. Recliquez pour effacer.</p><div class="dpe">${DPE.map(([l, col], i) => `<button data-dpe="${l}" class="${b.dpe === l ? "on" : ""}" style="background:${col};width:${40 + i * 9}%;${l === "D" ? "color:#333" : ""}" aria-pressed="${b.dpe === l}">${l}</button>`).join("")}</div></div>
     <div class="binfo bhinfo">${BINFO.map(([k, l]) => `<div><label for="bi-${k}">${l}</label>${k === "typologie" ? typoSel("bi-" + k, `data-bi="${k}"`, b.info[k]) : `<input id="bi-${k}" class="field-in" data-bi="${k}" value="${esc(b.info[k] || "")}">`}</div>`).join("")}</div></div>
-    <div><label class="muted" for="bi-rem" style="font-size:13.5px">Observations générales</label><textarea id="bi-rem" class="field-in" data-bi="remarques" rows="3" style="width:100%;font:10.5pt/1.6 Montserrat, Arial, sans-serif">${esc(b.info.remarques || "")}</textarea></div>
+    <div><label class="muted" for="bi-rem" style="font-size:13.5px">Observations générales</label><textarea id="bi-rem" class="field-in" data-bi="remarques" rows="3" style="width:100%;font:10.5pt/1.6 Montserrat, Arial, sans-serif">${esc(b.info.remarques || "")}</textarea><div class="bimgs bobsimg">${slot("obs", "Image des observations générales")}</div></div>
     ${betBuildingHtml(b)}
     <div class="bimgs">${slot("plan", "Plan")}${slot("loc", "Localisation")}</div>
   </div>`;
@@ -3233,7 +3235,7 @@ function renderBuilding(b) {
   $$("[data-imgin]", ed).forEach(inp => inp.addEventListener("change", async e => { const f = e.target.files[0]; e.target.value = ""; if (!f) return; try { await setImg(inp.dataset.imgin, await fitImage(f)); } catch { toast("Format d’image non lisible (JPG, PNG ou WebP)."); } renderBuilding(b); }));
   $$("[data-imgslot]", ed).forEach(sl => { sl.addEventListener("dragenter", () => sl.classList.add("drag")); sl.addEventListener("dragleave", () => sl.classList.remove("drag")); sl.addEventListener("drop", () => sl.classList.remove("drag")); });
   $$("[data-imgrm]", ed).forEach(x => x.onclick = async () => { await setImg(x.dataset.imgrm, null); renderBuilding(b); });
-  for (const k of ["photo", "plan", "loc"]) { const key = b.id + "_" + k; if (!(key in S.imgs)) { S.imgs[key] = undefined; delete S.imgs[key]; getImg(key).then(() => { if (S.sel === "B:" + b.id) renderBuilding(b); }); } }
+  for (const k of ["photo", "plan", "loc", "obs"]) { const key = b.id + "_" + k; if (!(key in S.imgs)) { S.imgs[key] = undefined; delete S.imgs[key]; getImg(key).then(() => { if (S.sel === "B:" + b.id) renderBuilding(b); }); } }
 }
 
 function betAutoLine(b) {
@@ -3491,6 +3493,8 @@ function buildDocx(D, data) {
       if (kv.length) children.push(new D.Table({ width: { size: 100, type: D.WidthType.PERCENTAGE }, borders: nbs, columnWidths: [3000, 6600], rows: kv.map(([k, v]) => new D.TableRow({ children: [
         new D.TableCell({ borders: nbs, children: [new D.Paragraph({ spacing: { after: 40 }, children: [RUN(k, { bold: true, color: "1F4E79" })] })] }),
         new D.TableCell({ borders: nbs, children: String(v).split("\n").map(t => new D.Paragraph({ spacing: { after: 40 }, children: [RUN(t)] })) })] })) }));
+      if (b.obsImg) { if (!kv.some(x => x[0] === "Observations générales")) children.push(new D.Paragraph({ spacing: { before: 120, after: 40 }, children: [RUN("Observations générales", { bold: true, color: "1F4E79" })] }));
+        children.push(new D.Paragraph({ alignment: D.AlignmentType.CENTER, spacing: { before: 120, after: 120 }, children: [new D.ImageRun({ type: "jpg", data: b.obsImg.data, transformation: { width: b.obsImg.w, height: b.obsImg.h } })] })); }
       const imgs = (b.images || []).filter(x => x.data);
       if (imgs.length) children.push(new D.Paragraph({ spacing: { before: 200 }, children: [] }), new D.Table({ width: { size: 100, type: D.WidthType.PERCENTAGE }, borders: nbs, rows: [new D.TableRow({ children: imgs.map(im => new D.TableCell({ borders: nbs, width: { size: Math.floor(100 / imgs.length), type: D.WidthType.PERCENTAGE }, children: [
         new D.Paragraph({ alignment: D.AlignmentType.CENTER, children: [new D.ImageRun({ type: "jpg", data: im.data, transformation: { width: im.w, height: im.h } })] }),
@@ -3638,6 +3642,7 @@ async function collectExport(opt, only) {
       if (b.betPrint) { const bl = b.betText != null ? b.betText.trim() : betAutoLine(b); const rr = S.d.bet?.result || {};
         const pj = (rr.scenarios || []).map((x, i) => "Projet " + (i + 1) + " : " + ((x.travaux || []).join(", ") || x.nom || "") + (x.classe ? " → classe " + x.classe : "") + (x.gain ? " (" + x.gain + ")" : "")).filter(t => t.replace(/Projet \d+ : /, "").trim());
         if (bl || pj.length || rr.constats) nb.bet = { line: bl, projets: pj, constats: rr.constats || "" }; }
+      { const ou = await getImg(b.id + "_obs"); if (ou) { try { const bmp = await createImageBitmap(new Blob([dataUrlToU8(ou)], { type: "image/jpeg" })); let w = 380, hh = Math.round(380 * bmp.height / bmp.width); if (hh > 300) { w = Math.round(w * 300 / hh); hh = 300; } bmp.close?.(); nb.obsImg = { url: ou, data: dataUrlToU8(ou), w, h: hh }; } catch {} } }
       { const pu = await getImg(b.id + "_photo"); if (pu) { try { const bmp = await createImageBitmap(new Blob([dataUrlToU8(pu)], { type: "image/jpeg" })); let w = 200, hh = Math.round(200 * bmp.height / bmp.width); if (hh > 230) { w = Math.round(w * 230 / hh); hh = 230; } bmp.close?.(); nb.photo = { url: pu, data: dataUrlToU8(pu), w, h: hh }; } catch {} } }
       if (b.dpe) { try { const png = await dpePng(b.dpe); nb.dpe = { cls: b.dpe, png, url: u8ToDataUrl(png, "image/png") }; } catch {} }
       for (const id of b.chapters) {
@@ -3652,7 +3657,7 @@ async function collectExport(opt, only) {
         if (c.cover) { try { const [, b64] = c.cover.split(","); const bin = atob(b64); const u8 = new Uint8Array(bin.length); for (let q = 0; q < bin.length; q++) u8[q] = bin.charCodeAt(q); const bmp = await createImageBitmap(new Blob([u8], { type: "image/jpeg" })); const cv = document.createElement("canvas"); cv.width = cv.height = 300; const ctx = cv.getContext("2d"); ctx.beginPath(); ctx.roundRect(0, 0, 300, 300, 42); ctx.clip(); ctx.drawImage(bmp, 0, 0, 300, 300); const pb = await new Promise(r => cv.toBlob(r, "image/png")); coverPng = new Uint8Array(await pb.arrayBuffer()); } catch {} }
         nb.chapters.push({ id: c.id, etat: (ETATS.find(e => e[0] === c.etatGen) || [])[1] || "", etatCol: (ETATS.find(e => e[0] === c.etatGen) || [])[2] || "", cover: coverPng, coverUrl: c.cover || null, type: c.type, costs: sortedIdx(c.costs || []).map(i => c.costs[i]).filter(l => l.des || lineTotal(l)).map(l => ({ des: l.des || "", qte: !isManual(l) && l.qte ? (+l.qte).toLocaleString("fr-FR") + " " + (l.unite || "") : "", pu: !isManual(l) && l.pu ? euro(+l.pu) : "", tot: lineTotal(l), terme: TERMES[l.terme] || "", gain: l.gain || "", scen: scTxt(l) })), title: c.title, cot: T.cot.map(k => ({ k, label: COT_LBL[k], v: c.cot[k] || 0, th: k !== "a" })).filter(x => x.v), fields, photos });
       }
-      (nb.chapters.length || nb.images.length || nb.dpe || nb.photo || nb.info.some(x => x[1])) && data.buildings.push(nb);
+      (nb.chapters.length || nb.images.length || nb.dpe || nb.photo || nb.obsImg || nb.info.some(x => x[1])) && data.buildings.push(nb);
     }
     data.oblig = OBLIG.filter(([k]) => S.d.oblig?.[k]?.s).map(([k, l, ref]) => ({ l, ref, s: S.d.oblig[k].s, d: S.d.oblig[k].d || "", c: S.d.oblig[k].c || "" }));
     if (!only || only === "pppt") { const P = ppptData(); if (P.grand || P.priv.total || P.scen.some(s => s.lines.length)) data.pppt = { ...P, cols: ["court", "moyen", "long"].concat(P.hasNP ? [""] : []) }; }
@@ -3685,7 +3690,7 @@ async function zipLib() { if (DESKTOP && window.JSZip) return window.JSZip; awai
 async function buildDtgBlob() {
   await flushSave();
   const JSZip = await zipLib(); const z = new JSZip();
-  const imgKeys = ["dossier_photo"].concat(S.d.buildings.flatMap(b => [b.id + "_plan", b.id + "_loc"]));
+  const imgKeys = ["dossier_photo"].concat(S.d.buildings.flatMap(b => [b.id + "_photo", b.id + "_plan", b.id + "_loc", b.id + "_obs"]));
   const imgs = {}; for (const k of imgKeys) { const u = await getImg(k); if (u) { imgs[k] = "images/" + k + ".jpg"; z.file(imgs[k], dataUrlToU8(u)); } }
   let trash = []; try { trash = await Store.trashList(S.slug); } catch {}
   const doc = { format: DTG_FORMAT, version: DTG_VERSION, savedAt: new Date().toISOString(), app: DESKTOP ? "Atelier DTG (Windows)" : "Atelier DTG (claude.ai)", ref: S.d.ref, dossier: S.d, chapitres: Object.values(S.chaps), images: imgs, corbeille: trash };
@@ -3999,7 +4004,7 @@ async function exportPDF(only, lay, opts) {
       place(el(`<h1 class="pbt">${esc(b.name)}</h1>`));
       const kvAll = (b.info || []).filter(x => x[1]); const kv = kvAll.filter(x => x[0] !== "Observations générales"), obs = kvAll.find(x => x[0] === "Observations générales");
       if (kv.length || b.photo || b.dpe) place(el(`<div class="pbid">${b.photo ? `<div class="bph"><img src="${b.photo.url}" alt=""></div>` : ""}${b.dpe ? `<div class="bdpe"><img src="${b.dpe.url}" alt=""></div>` : ""}<div class="bkv"><table class="pkv">${kv.map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${esc(v).replace(/\n/g, "<br>")}</td></tr>`).join("")}</table></div></div>`));
-      if (obs) place(el(`<div class="pfld"><div class="lb">Observations générales</div><p>${esc(obs[1]).replace(/\n/g, "<br>")}</p></div>`));
+      if (obs || b.obsImg) place(el(`<div class="pfld"><div class="lb">Observations générales</div>${obs ? `<p>${esc(obs[1]).replace(/\n/g, "<br>")}</p>` : ""}${b.obsImg ? `<div class="pobsimg"><img src="${b.obsImg.url}" width="${Math.round(b.obsImg.w * 1.05)}" height="${Math.round(b.obsImg.h * 1.05)}" alt=""></div>` : ""}</div>`));
       if (b.images.length) place(el(`<div class="pimgs">${b.images.map(im => `<figure><img src="${im.url}" width="${Math.round(im.w * 1.05)}" height="${Math.round(im.h * 1.05)}" alt=""><figcaption>${esc(im.label)}</figcaption></figure>`).join("")}</div>`));
       if (b.bet) place(el(`<div class="pfld th"><div class="lb">Étude thermique (BET)</div>${b.bet.line ? `<p>${esc(b.bet.line)}</p>` : ""}${b.bet.projets.map(t => `<p>${esc(t)}</p>`).join("")}${b.bet.constats ? `<p>${esc(b.bet.constats)}</p>` : ""}</div>`));
       }
