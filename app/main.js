@@ -301,7 +301,16 @@ ipcMain.handle("dtg:unlock", wrap(async ({ ref }) => { releaseLock(refKey(ref));
 ipcMain.handle("dtg:readCurrent", wrap(async ({ ref }) => { const p = held.get(refKey(ref)); if (!p || !fs.existsSync(p)) throw new Error("Fichier .dtg introuvable"); return fs.readFileSync(p); }));
 
 /* ---------- historique : les 5 derniers enregistrements, dans « Sauvegardes DTG\REF » à côté du .dtg ---------- */
-const KEEP_BACKUPS = 5;
+const KEEP_RECENT = 5;   // les 5 dernières versions
+const KEEP_DAYS = 5;     // + la dernière version de chacun des 5 jours de travail précédents
+const dayKey = t => { const d = new Date(t); return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); };
+function pruneList(idx) {   // idx : du plus récent au plus ancien
+  idx.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+  const keep = new Set(idx.slice(0, KEEP_RECENT).map(x => x.file));
+  const seen = new Set(idx.length ? [dayKey(idx[0].savedAt)] : []); let n = 0;
+  for (const x of idx) { if (n >= KEEP_DAYS) break; const d = dayKey(x.savedAt); if (seen.has(d)) continue; seen.add(d); keep.add(x.file); n++; }
+  return idx.filter(x => keep.has(x.file));
+}
 const backupDir = (ref, p) => path.join(path.dirname(p), "Sauvegardes DTG", ref);
 function readIndex(dir) { try { const j = JSON.parse(fs.readFileSync(path.join(dir, "index.json"), "utf8")); return Array.isArray(j) ? j : (j.list || []); } catch { return []; } }
 function readCurrentInfo(dir) { try { const j = JSON.parse(fs.readFileSync(path.join(dir, "index.json"), "utf8")); return Array.isArray(j) ? null : j.current || null; } catch { return null; } }
@@ -318,8 +327,9 @@ function addBackup(ref, p) {
   let idx = readIndex(dir).filter(x => fs.existsSync(path.join(dir, x.file)));
   if (idx.some(x => x.file === file)) return;   // cette version est déjà dans l'historique
   idx.unshift({ file, savedAt: mt, by: known ? cur.by : "", machine: known ? cur.machine : "", size: fs.statSync(p).size });
-  for (const x of idx.slice(KEEP_BACKUPS)) { try { fs.unlinkSync(path.join(dir, x.file)); } catch {} }
-  idx = idx.slice(0, KEEP_BACKUPS);
+  const kept = pruneList(idx.slice());
+  for (const x of idx) if (!kept.includes(x)) { try { fs.unlinkSync(path.join(dir, x.file)); } catch {} }
+  idx = kept;
   for (const f of fs.readdirSync(dir)) if (/\.dtgsav$/i.test(f) && !idx.some(x => x.file === f)) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }   // fichiers orphelins
   writeIndex(dir, idx, cur);
 }
