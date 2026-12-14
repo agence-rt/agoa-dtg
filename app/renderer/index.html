@@ -564,7 +564,7 @@ function showErr(msg) { const b = document.getElementById("errbar"); if (!b) ret
 window.addEventListener("error", e => showErr((e.message || "") + (e.filename ? " @" + (e.lineno || "") : "")));
 window.addEventListener("unhandledrejection", e => { const r = e.reason; showErr(r?.message || r?.code || String(r)); });
 /* ============ version ============ */
-const APP_VERSION = "0.1.79";
+const APP_VERSION = "0.1.80";
 const PHOTO_CM = 5.5; // 3 photos par ligne sur A4 (17 cm utiles)
 /* ============ mode bureau (application Windows) ============ */
 const DESKTOP = !!(window.dtgDesktop && window.dtgDesktop.isDesktop);
@@ -3331,6 +3331,7 @@ function gainNum(v) { const m = String(v ?? "").replace(/\u2212/g, "-").match(/-
 function gainTxt(v) { const n = gainNum(v); if (n == null) return String(v ?? "").trim(); return n.toLocaleString("fr-FR", { maximumFractionDigits: 2 }) + " %"; }
 function gainHex(v) { const n = gainNum(v); return n == null ? "" : n >= GAIN_SEUIL ? "2C7A4B" : "C00000"; }
 function gainHtml(v) { const t = gainTxt(v); if (!t) return ""; const c = gainHex(v); return c ? `<b style="color:#${c};font-weight:800">${esc(t)}</b>` : esc(t); }
+function fileRef(r) { return String(r || "").replace(/[\\/:*?"<>|]+/g, "-").trim(); }   // référence utilisable dans un nom de fichier
 function dpeArrow(c) { const col = DPE.find(x => x[0] === c)?.[1]; return col ? `<span class="dpearrow" title="Classe ${c}" style="background:${col};color:${c === "D" ? "#333" : "#fff"}">${c}</span>` : esc(c || ""); }
 function scenSets(P) {   // ensembles de scénarios à présenter : un seul (global) ou un par bâtiment
   return P.scenMode === "bat" ? P.scenB.filter(x => x.scen.some(scUsed)).map(x => ({ bid: x.bid, bname: x.bname, dpe: x.dpe, scen: x.scen })) : [{ bid: "", bname: "", dpe: P.dpeGlobal, scen: P.scen }];
@@ -3720,7 +3721,7 @@ async function exportWord() {
     await flushSave();
     const { data, missing } = await collectExport(opt);
     const doc = buildDocx(window.docx, data);
-    await saveBlob(await window.docx.Packer.toBlob(doc), S.d.ref + "-DTG base V" + (S.d.meta.version || "1") + ".docx", "Word", missing);
+    await saveBlob(await window.docx.Packer.toBlob(doc), fileRef(S.d.ref) + "-DTG base V" + (S.d.meta.version || "1") + ".docx", "Word", missing);
   } catch (e) { console.error(e); toast("Erreur pendant l’export : " + (e?.message || e)); }
   btn.disabled = false; btn.textContent = "Exporter Word";
 }
@@ -3742,13 +3743,13 @@ async function buildDtgBlob() {
 async function saveDtgFile(opts = {}) {
   if (!S.d) return "none";
   if (S.restore && opts.closing) {   // une sauvegarde est ouverte : elle ne remplace le fichier actuel que par un enregistrement manuel
-    const r = await ask("Vous avez ouvert la sauvegarde enregistrée " + fmtWhen(S.restore.savedAt) + (S.restore.by ? " (" + S.restore.by + ")" : "") + " sans l’enregistrer à nouveau : le fichier actuel « " + S.d.ref + ".dtg » ne sera pas remplacé. Pour qu’elle le remplace, restez sur la sauvegarde et cliquez sur « Enregistrer ».", [["Fermer sans enregistrer la sauvegarde", "discard"], ["Rester sur la sauvegarde", "stay"]]);
+    const r = await ask("Vous avez ouvert la sauvegarde enregistrée " + fmtWhen(S.restore.savedAt) + (S.restore.by ? " (" + S.restore.by + ")" : "") + " sans l’enregistrer à nouveau : le fichier actuel « " + fileRef(S.d.ref) + ".dtg » ne sera pas remplacé. Pour qu’elle le remplace, restez sur la sauvegarde et cliquez sur « Enregistrer ».", [["Fermer sans enregistrer la sauvegarde", "discard"], ["Rester sur la sauvegarde", "stay"]]);
     if (r === "discard") { await leaveRestore(true); return "discarded"; }
     return "stay";
   }
   const fromRestore = S.restore;
   try {
-    const blob = await buildDtgBlob(); const fname = S.d.ref + ".dtg";
+    const blob = await buildDtgBlob(); const fname = fileRef(S.d.ref) + ".dtg";
     if (DESKTOP && window.dtgDesktop.saveDtg) {
       const changed = !!S.restore || dossierSig() !== S.fileSig;   // historique : seulement si le contenu a changé
       let r; try { r = await window.dtgDesktop.saveDtg(fname, new Uint8Array(await blob.arrayBuffer()), S.d.src?.op || "", S.d.meta.dtgPath || "", changed); }
@@ -3764,7 +3765,7 @@ async function saveDtgFile(opts = {}) {
     // claude.ai n'autorise pas l'extension .dtg au téléchargement : on enregistre en .dtg.zip (même contenu)
     const dl = await CAP.downloads;
     if (!dl) { toast("Le téléchargement n’est pas disponible dans cette vue."); return "error"; }
-    try { const r = await dl.save({ filename: S.d.ref + ".dtg.zip", data: blob }); if (r?.status === "saved") { toast("Enregistré en « " + S.d.ref + ".dtg.zip ». Pour l’ouvrir d’un double-clic avec l’application Windows, renommez-le en « " + fname + " » (supprimez « .zip »).", 9000); return "saved"; } }
+    try { const r = await dl.save({ filename: fileRef(S.d.ref) + ".dtg.zip", data: blob }); if (r?.status === "saved") { toast("Enregistré en « " + fileRef(S.d.ref) + ".dtg.zip ». Pour l’ouvrir d’un double-clic avec l’application Windows, renommez-le en « " + fname + " » (supprimez « .zip »).", 9000); return "saved"; } }
     catch (e) { if (e?.code !== "declined" && e?.code !== "cancelled") toast("Enregistrement impossible : " + (e?.message || e?.code)); }
     return "cancelled";
   } catch (e) { console.error(e); toast("Enregistrement .dtg impossible : " + (e?.message || e)); return "error"; }
@@ -4182,7 +4183,7 @@ async function exportPDF(only, lay, opts) {
         const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><style>@page{size:210mm 297mm;margin:0} html,body{margin:0;padding:0;background:#fff} ${css} .pdfpage{ width:210mm !important; height:297mm !important; break-after:page; page-break-after:always; overflow:hidden; } .pdfpage:last-child{ break-after:auto; page-break-after:auto; }</style></head><body>${body}</body></html>`;
         let u8 = await window.dtgDesktop.pdfFromHtml(html);
         if (ppt.boxes.length) { try { u8 = await addPptForm(u8, ppt); } catch (e) { console.warn("Cases PPT interactives indisponibles", e); } }
-        await saveBlob(new Blob([u8], { type: "application/pdf" }), S.d.ref + "-DTG base V" + (S.d.meta.version || "1") + ".pdf", "PDF", missing);
+        await saveBlob(new Blob([u8], { type: "application/pdf" }), fileRef(S.d.ref) + "-DTG base V" + (S.d.meta.version || "1") + ".pdf", "PDF", missing);
         host.remove(); return;
       } catch (e) { console.warn("PDF vectoriel indisponible, export en image", e); }
     }
@@ -4194,7 +4195,7 @@ async function exportPDF(only, lay, opts) {
       pdf.addImage(canvas.toDataURL("image/jpeg", 0.95), "JPEG", 0, 0, 210, 297, undefined, "SLOW");
       { const pr = pages[i].getBoundingClientRect(); pages[i].querySelectorAll("a.tli").forEach(a => { const r = a.getBoundingClientRect(); try { pdf.link((r.left - pr.left) * 210 / 794, (r.top - pr.top) * 297 / 1123, r.width * 210 / 794, r.height * 297 / 1123, { pageNumber: +a.dataset.pg }); } catch {} }); }
     }
-    await saveBlob(pdf.output("blob"), S.d.ref + "-DTG base V" + (S.d.meta.version || "1") + ".pdf", "PDF", missing);
+    await saveBlob(pdf.output("blob"), fileRef(S.d.ref) + "-DTG base V" + (S.d.meta.version || "1") + ".pdf", "PDF", missing);
   } catch (e) { console.error(e); toast("Erreur pendant l’export PDF : " + (e?.message || e)); if (only || preview) host.remove(); }
   if (!only) host.remove();
 }

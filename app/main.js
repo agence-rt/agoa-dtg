@@ -117,6 +117,14 @@ function flushOpen() {
     catch (e) { dialog.showErrorBox("AGOA DTG", "Impossible d'ouvrir " + p + "\n" + e.message); }
   }
 }
+// référence de dossier utilisable comme nom de fichier ou de dossier (ex. « DESGRAIS1/7 » → « DESGRAIS1-7 »)
+const refKey = r => String(r || "").replace(/\.dtg$/i, "").toUpperCase().replace(/[\\/:*?"<>|]+/g, "-").trim();
+// anciennes versions : la partie après une barre oblique servait de nom au dossier des sauvegardes (« DESGRAIS1/7 » → « 7 »)
+function migrateBackups(raw, ref, p) {
+  try { const legacy = path.basename(String(raw || "").replace(/\.dtg$/i, "") + ".dtg", ".dtg").toUpperCase(); if (!legacy || legacy === ref) return;
+    const root = path.join(path.dirname(p), "Sauvegardes DTG"), from = path.join(root, legacy), to = path.join(root, ref);
+    if (fs.existsSync(from) && !fs.existsSync(to)) fs.renameSync(from, to); } catch (e) { console.error("Reprise des anciennes sauvegardes impossible", e); }
+}
 function rememberPath(ref, p) { cfg.lastPaths = cfg.lastPaths || {}; cfg.lastPaths[ref.toUpperCase()] = p; saveCfg(cfg); }
 
 /* ---------- identification Google + Google Agenda ---------- */
@@ -233,7 +241,7 @@ ipcMain.handle("file:saveAs", wrap(async ({ filename, buf }) => {
   if (r.canceled || !r.filePath) return null; fs.writeFileSync(r.filePath, Buffer.from(buf)); shell.showItemInFolder(r.filePath); return r.filePath;
 }));
 ipcMain.handle("dtg:save", wrap(async ({ fname, buf, opDisplay, pathHint, backup }) => {
-  const ref = path.basename(fname, ".dtg").toUpperCase();
+  const raw = fname; const ref = refKey(fname); fname = ref + ".dtg";
   let target = held.get(ref) || dtgPathFor(ref, pathHint);
   if (!target || !fs.existsSync(path.dirname(target))) {
     let dir = opDisplay ? toLocal(opDisplay) : cfg.dropboxRoot; const etude = fs.existsSync(dir) ? fs.readdirSync(dir).find(n => /ETUDE/i.test(n) && isDir(path.join(dir, n))) : null; if (etude) dir = path.join(dir, etude);
@@ -243,6 +251,7 @@ ipcMain.handle("dtg:save", wrap(async ({ fname, buf, opDisplay, pathHint, backup
   const l = readLock(target);   // nouveau fichier ou fichier repris : vérifier que personne d'autre ne l'a ouvert
   if (l && !isMine(l) && held.get(ref) !== target && Date.now() - (l.beat || 0) < LOCK_STALE) throw { code: "locked", message: "Le fichier " + path.basename(target) + " est ouvert par " + lockWho(l) + " : enregistrement impossible." };
   // historique : la version précédente du fichier est conservée avant d'être remplacée
+  migrateBackups(raw, ref, target);
   if (backup !== false && fs.existsSync(target)) try { addBackup(ref, target); } catch (e) { console.error("Sauvegarde de l'historique impossible", e); }
   const tmp = target + ".tmp"; fs.writeFileSync(tmp, Buffer.from(buf)); fs.renameSync(tmp, target);
   rememberPath(ref, target); takeLock(ref, target);
@@ -281,15 +290,15 @@ setInterval(() => {
 }, LOCK_BEAT);
 app.on("will-quit", releaseAll);
 ipcMain.handle("dtg:lock", wrap(async ({ ref, path: hint, force }) => {
-  ref = String(ref || "").toUpperCase(); const p = held.get(ref) && fs.existsSync(held.get(ref)) ? held.get(ref) : dtgPathFor(ref, hint);
+  ref = refKey(ref); const p = held.get(ref) && fs.existsSync(held.get(ref)) ? held.get(ref) : dtgPathFor(ref, hint);
   if (!p) return { path: null };
   const l = readLock(p);
   if (l && !isMine(l) && !force) return { locked: true, path: p, by: lockWho(l), since: l.since || 0, beat: l.beat || 0, stale: Date.now() - (l.beat || 0) > LOCK_STALE };
   takeLock(ref, p); if (hint === p) rememberPath(ref, p);
   return { path: p, mtime: fs.statSync(p).mtimeMs };
 }));
-ipcMain.handle("dtg:unlock", wrap(async ({ ref }) => { releaseLock(String(ref || "").toUpperCase()); return true; }));
-ipcMain.handle("dtg:readCurrent", wrap(async ({ ref }) => { const p = held.get(String(ref || "").toUpperCase()); if (!p || !fs.existsSync(p)) throw new Error("Fichier .dtg introuvable"); return fs.readFileSync(p); }));
+ipcMain.handle("dtg:unlock", wrap(async ({ ref }) => { releaseLock(refKey(ref)); return true; }));
+ipcMain.handle("dtg:readCurrent", wrap(async ({ ref }) => { const p = held.get(refKey(ref)); if (!p || !fs.existsSync(p)) throw new Error("Fichier .dtg introuvable"); return fs.readFileSync(p); }));
 
 /* ---------- historique : les 5 derniers enregistrements, dans « Sauvegardes DTG\REF » à côté du .dtg ---------- */
 const KEEP_BACKUPS = 5;
@@ -315,12 +324,13 @@ function addBackup(ref, p) {
   writeIndex(dir, idx, cur);
 }
 ipcMain.handle("dtg:backups", wrap(async ({ ref }) => {
-  ref = String(ref || "").toUpperCase(); const p = held.get(ref); if (!p) return { path: null, list: [] };
+  const raw = ref; ref = refKey(ref); const p = held.get(ref); if (!p) return { path: null, list: [] };
+  migrateBackups(raw, ref, p);
   const dir = backupDir(ref, p);
   return { path: p, list: readIndex(dir).filter(x => fs.existsSync(path.join(dir, x.file))).map(x => ({ id: x.file, savedAt: x.savedAt, by: x.by, machine: x.machine, size: x.size })) };
 }));
 ipcMain.handle("dtg:readBackup", wrap(async ({ ref, id }) => {
-  ref = String(ref || "").toUpperCase(); const p = held.get(ref); if (!p) throw new Error("Fichier .dtg introuvable");
+  ref = refKey(ref); const p = held.get(ref); if (!p) throw new Error("Fichier .dtg introuvable");
   if (!/^[^\\/]+\.dtgsav$/i.test(String(id || ""))) throw new Error("Sauvegarde inconnue");
   return fs.readFileSync(path.join(backupDir(ref, p), id));
 }));
