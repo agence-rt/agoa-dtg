@@ -564,7 +564,7 @@ function showErr(msg) { const b = document.getElementById("errbar"); if (!b) ret
 window.addEventListener("error", e => showErr((e.message || "") + (e.filename ? " @" + (e.lineno || "") : "")));
 window.addEventListener("unhandledrejection", e => { const r = e.reason; showErr(r?.message || r?.code || String(r)); });
 /* ============ version ============ */
-const APP_VERSION = "0.1.78";
+const APP_VERSION = "0.1.79";
 const PHOTO_CM = 5.5; // 3 photos par ligne sur A4 (17 cm utiles)
 /* ============ mode bureau (application Windows) ============ */
 const DESKTOP = !!(window.dtgDesktop && window.dtgDesktop.isDesktop);
@@ -3325,6 +3325,12 @@ function scLabel(l) { return scList(l).map(x => x.replace("Projet ", "P")).join(
 function scTxt(l) { return scList(l).join(", "); }
 document.addEventListener("click", e => { document.querySelectorAll("details.scsel[open]").forEach(d => { if (!d.contains(e.target)) d.removeAttribute("open"); }); });
 const PTITLES = { court: "TRAVAUX À COURT TERME (1-3 ans)", moyen: "TRAVAUX À MOYEN TERME (3-6 ans)", long: "TRAVAUX À LONG TERME (6-10 ans)", "": "TRAVAUX NON PLANIFIÉS" };
+// gain énergétique des scénarios : saisi en nombre, affiché en % ; vert gras à partir de 35 %, rouge gras en dessous
+const GAIN_SEUIL = 35;
+function gainNum(v) { const m = String(v ?? "").replace(/\u2212/g, "-").match(/-?\d+(?:[.,]\d+)?/); return m ? Math.abs(parseFloat(m[0].replace(",", "."))) : null; }
+function gainTxt(v) { const n = gainNum(v); if (n == null) return String(v ?? "").trim(); return n.toLocaleString("fr-FR", { maximumFractionDigits: 2 }) + " %"; }
+function gainHex(v) { const n = gainNum(v); return n == null ? "" : n >= GAIN_SEUIL ? "2C7A4B" : "C00000"; }
+function gainHtml(v) { const t = gainTxt(v); if (!t) return ""; const c = gainHex(v); return c ? `<b style="color:#${c};font-weight:800">${esc(t)}</b>` : esc(t); }
 function dpeArrow(c) { const col = DPE.find(x => x[0] === c)?.[1]; return col ? `<span class="dpearrow" title="Classe ${c}" style="background:${col};color:${c === "D" ? "#333" : "#fff"}">${c}</span>` : esc(c || ""); }
 function scenSets(P) {   // ensembles de scénarios à présenter : un seul (global) ou un par bâtiment
   return P.scenMode === "bat" ? P.scenB.filter(x => x.scen.some(scUsed)).map(x => ({ bid: x.bid, bname: x.bname, dpe: x.dpe, scen: x.scen })) : [{ bid: "", bname: "", dpe: P.dpeGlobal, scen: P.scen }];
@@ -3378,8 +3384,8 @@ function renderPPPT() {
       <div class="tablewrap"><table class="ptab"><thead><tr><th>Scénario</th><th class="n">Estimatif TTC</th><th>Classe visée</th><th>Gain énergétique</th></tr></thead><tbody>
       ${(ff => set.scen.filter(s => scUsed(s) || s === ff))(set.scen.find(s => !scUsed(s))).map(s => `<tr><td class="sc"><b>${s.name}</b></td><td class="n"><b>${euro(s.total)}</b></td>
         <td><select class="field-in" data-scl="${key(s.name)}" style="padding:3px 6px"><option value="">—</option>${DPE.map(([l]) => `<option ${s.classe === l ? "selected" : ""}>${l}</option>`).join("")}</select></td>
-        <td><input class="field-in" data-sgn="${key(s.name)}" value="${esc(s.gainPct)}" placeholder="ex. 36 %" style="width:110px;padding:3px 6px"></td></tr>${multi && s.groups.length > 1 ? s.groups.map(g => `<tr class="vrec"><td>${esc(g.bname)}</td><td class="n">${euro(g.sub)}</td><td colspan="2"><span class="scbar"><i style="width:${s.total ? Math.round(100 * g.sub / s.total) : 0}%"></i></span> ${s.total ? Math.round(100 * g.sub / s.total) : 0} %</td></tr>`).join("") : ""}`).join("")}</tbody></table></div>
-      ${set.scen.filter(s => s.lines.length).map(s => `<h3 class="sc" style="color:var(--violet)">${set.bid ? esc(set.bname) + " — " : ""}${s.name}${s.classe ? ` — classe visée ${dpeArrow(s.classe)}` : ""}${s.gainPct ? ` — gain ${esc(s.gainPct)}` : ""}</h3>
+        <td><span class="gainin"><input class="field-in" data-sgn="${key(s.name)}" value="${esc(gainNum(s.gainPct) == null ? s.gainPct : String(gainNum(s.gainPct)).replace(".", ","))}" inputmode="decimal" placeholder="ex. 36" style="width:80px;padding:3px 6px;text-align:right;${gainHex(s.gainPct) ? `color:#${gainHex(s.gainPct)};font-weight:800;` : ""}"> %</span></td></tr>${multi && s.groups.length > 1 ? s.groups.map(g => `<tr class="vrec"><td>${esc(g.bname)}</td><td class="n">${euro(g.sub)}</td><td colspan="2"><span class="scbar"><i style="width:${s.total ? Math.round(100 * g.sub / s.total) : 0}%"></i></span> ${s.total ? Math.round(100 * g.sub / s.total) : 0} %</td></tr>`).join("") : ""}`).join("")}</tbody></table></div>
+      ${set.scen.filter(s => s.lines.length).map(s => `<h3 class="sc" style="color:var(--violet)">${set.bid ? esc(set.bname) + " — " : ""}${s.name}${s.classe ? ` — classe visée ${dpeArrow(s.classe)}` : ""}${s.gainPct ? ` — gain ${gainHtml(s.gainPct)}` : ""}</h3>
         <div class="tablewrap"><table class="ptab"><thead><tr><th style="width:26%">Ouvrage</th><th>Désignation des travaux</th><th style="width:150px">Échéance</th><th style="width:80px">Gain énerg.</th><th class="n" style="width:130px">Estimatif TTC</th></tr></thead><tbody>
         ${(set.bid ? [{ bname: "", lines: s.lines }] : s.groups).map(g => (g.bname ? `<tr class="vgrp"><td colspan="5">${esc(g.bname)}${g.dpe ? ` <small>· DPE ${g.dpe}</small>` : ""} <small>· ${g.lines.length} ligne${g.lines.length > 1 ? "s" : ""}</small></td></tr>` : "") + g.lines.map(l => `<tr data-goto="${l.cid}" class="gt ${l.tkey ? "" : "nop"}" title="Ouvrir le chapitre dans Rédaction"><td>${esc(l.loc)}</td><td>${esc(l.des)}</td><td class="${TERM_CLS[l.tkey] || ""}">${esc(l.terme || "Sans échéance")}</td><td class="gain">${esc(l.gain)}</td><td class="n">${euro(l.tot)}</td></tr>`).join("") + (g.bname ? `<tr class="vsub"><td colspan="4">Sous-total ${esc(g.bname)}</td><td class="n">${euro(g.sub)}</td></tr>` : "")).join("")}</tbody>
         <tfoot><tr><td colspan="4">Total ${set.bid ? esc(set.bname) + " — " : ""}${s.name}</td><td class="n">${euro(s.total)}</td></tr></tfoot></table></div>`).join("")}`; }).join("")}
@@ -3388,7 +3394,7 @@ function renderPPPT() {
   $("#btnPpptPv", v)?.addEventListener("click", async e => { const b = e.currentTarget; b.disabled = true; try { await flushSave(); await exportPDF("pppt"); } catch (err) { toast("Prévisualisation impossible : " + (err?.message || err)); } b.disabled = false; });
   $("#dpeGlob", v)?.addEventListener("change", e => { S.d.meta.dpeGlobal = e.target.value; queueSave("d"); });
   $$("[data-scl]", v).forEach(x => x.onchange = () => { scMeta(x.dataset.scl).classe = x.value; queueSave("d"); renderPPPT(); });
-  $$("[data-sgn]", v).forEach(x => x.onchange = () => { scMeta(x.dataset.sgn).gain = x.value; queueSave("d"); renderPPPT(); });
+  $$("[data-sgn]", v).forEach(x => x.onchange = () => { scMeta(x.dataset.sgn).gain = x.value.replace(/%/g, "").trim(); queueSave("d"); renderPPPT(); });
   $$('input[name="scmode"]', v).forEach(x => x.onchange = () => { S.d.scenMode = x.value; queueSave("d"); renderPPPT(); });
 }
 
@@ -3621,11 +3627,13 @@ function buildDocx(D, data) {
       if (set.bid) children.push(new D.Paragraph({ spacing: { before: 240, after: 100 }, border: { left: { style: D.BorderStyle.SINGLE, size: 24, color: "7030A0", space: 6 } }, shading: { type: D.ShadingType.CLEAR, color: "auto", fill: "F7F3FB" }, children: [RUN(set.bname.toUpperCase(), { bold: true, size: 24, color: "4B2370" })] }));
       if (set.dpe) children.push(new D.Paragraph({ spacing: { after: 160 }, children: [RUN("Performance actuelle " + (set.bid ? "du bâtiment" : "de la copropriété") + " : ", { bold: true }), RUN("classe " + set.dpe, { bold: true, color: "7030A0" })] }));
       const srows = [new D.TableRow({ tableHeader: true, children: ["Scénario", "Estimatif TTC", "Classe visée", "Gain énergétique"].map((x, i) => pc(x, { bold: true, fill: "DCE6F1", right: i === 1 })) })];
-      set.scen.filter(scUsed).forEach(s => { srows.push(new D.TableRow({ children: [pc(s.name, { bold: true, color: "7030A0" }), pc(fmtE(s.total), { right: true, bold: true }), pc(s.classe || "—", { bold: true }), pc(s.gainPct || "En attente de l’étude thermique", { color: s.gainPct ? "7030A0" : "7F7F7F" })] }));
+      set.scen.filter(scUsed).forEach(s => { srows.push(new D.TableRow({ children: [pc(s.name, { bold: true, color: "7030A0" }), pc(fmtE(s.total), { right: true, bold: true }), pc(s.classe || "—", { bold: true }), pc(gainTxt(s.gainPct) || "En attente de l’étude thermique", { color: gainHex(s.gainPct) || (s.gainPct ? "7030A0" : "7F7F7F"), bold: !!gainHex(s.gainPct) })] }));
         if (multiB && s.groups.length > 1) s.groups.forEach(g => srows.push(new D.TableRow({ children: [pc("   " + g.bname, { color: "4B2370", fill: "FBF8FD" }), pc(fmtE(g.sub), { right: true, color: "4B2370", fill: "FBF8FD" }), pc((s.total ? Math.round(100 * g.sub / s.total) : 0) + " % du scénario", { span: 2, color: "4B2370", fill: "FBF8FD" })] }))); });
       children.push(TBL(srows, [1800, 2200, 1800, 3800]));
       set.scen.filter(s => s.lines.length).forEach(s => {
-        children.push(H((set.bid ? set.bname.toUpperCase() + " — " : "") + s.name.toUpperCase() + (s.classe ? " — classe visée " + s.classe : "") + (s.gainPct ? " — gain " + s.gainPct : ""), "7030A0"));
+        { const hp = H((set.bid ? set.bname.toUpperCase() + " — " : "") + s.name.toUpperCase() + (s.classe ? " — classe visée " + s.classe : "") + (s.gainPct ? " — gain " : ""), "7030A0");
+          if (s.gainPct) hp.addChildElement(RUN(gainTxt(s.gainPct), { bold: true, size: 20, color: gainHex(s.gainPct) || "7030A0" }));
+          children.push(hp); }
         const rows = [new D.TableRow({ tableHeader: true, children: ["Ouvrage", "Désignation des travaux", "Échéance", "Gain énerg.", "Estimatif TTC"].map((x, i) => pc(x, { bold: true, fill: "DCE6F1", right: i === 4 })) })];
         const lrow = l => new D.TableRow({ cantSplit: true, children: [pc(l.loc), pc(l.des), pc(l.terme, { color: TC[l.tkey], bold: !!l.tkey }), pc(l.gain, { bold: true, size: 20, color: "7030A0" }), pc(fmtE(l.tot), { right: true })] });
         if (set.bid) s.lines.forEach(l => rows.push(lrow(l)));
@@ -4127,7 +4135,7 @@ async function exportPDF(only, lay, opts) {
       const dpeIco = (c, h = 16, w = 30, faded = false) => { const col = DPE.find(x => x[0] === c)?.[1]; if (!col) return esc(c || "—"); const k = c + "|" + w + "|" + h; if (!DPEI[k]) { const s = 4, W = w * s, H = h * s, tip = Math.min(H / 2, W * 0.3), cv = document.createElement("canvas"); cv.width = W; cv.height = H; const x = cv.getContext("2d"); x.fillStyle = col; x.beginPath(); x.moveTo(0, 0); x.lineTo(W - tip, 0); x.lineTo(W, H / 2); x.lineTo(W - tip, H); x.lineTo(0, H); x.closePath(); x.fill(); x.fillStyle = c === "D" ? "#333" : "#fff"; x.font = `bold ${Math.round(H * 0.66)}px Montserrat, Arial, sans-serif`; x.textBaseline = "middle"; x.textAlign = "left"; x.fillText(c, H * 0.3, H * 0.54); DPEI[k] = cv.toDataURL("image/png"); } return `<img src="${DPEI[k]}" alt="Classe ${c}" width="${w}" height="${h}" style="display:inline-block;vertical-align:middle;width:${w}px;height:${h}px;${faded ? "opacity:.3;" : ""}">`; };
       const sets = scenSets(P), multiB = P.scenMode !== "bat" && P.scenB.length > 1;
       const recapHead = `<th style="width:20%">Scénario</th><th class="n" style="width:22%">Estimatif TTC</th><th style="width:20%">Classe visée</th><th>Gain énergétique</th>`;
-      const recapRows = set => set.scen.filter(scUsed).flatMap(s => [`<tr><td class="sc"><b>${s.name}</b></td><td class="n"><b>${fmtE(s.total)}</b></td><td>${dpeIco(s.classe, 18, 34)}</td><td class="sc">${esc(s.gainPct || "En attente de l’étude thermique")}</td></tr>`].concat(multiB && s.groups.length > 1 ? s.groups.map(g => `<tr class="vrec"><td>${esc(g.bname)}</td><td class="n">${fmtE(g.sub)}</td><td colspan="2">${s.total ? Math.round(100 * g.sub / s.total) : 0} % du scénario</td></tr>`) : []));
+      const recapRows = set => set.scen.filter(scUsed).flatMap(s => [`<tr><td class="sc"><b>${s.name}</b></td><td class="n"><b>${fmtE(s.total)}</b></td><td>${dpeIco(s.classe, 18, 34)}</td><td class="sc">${gainHtml(s.gainPct) || "En attente de l’étude thermique"}</td></tr>`].concat(multiB && s.groups.length > 1 ? s.groups.map(g => `<tr class="vrec"><td>${esc(g.bname)}</td><td class="n">${fmtE(g.sub)}</td><td colspan="2">${s.total ? Math.round(100 * g.sub / s.total) : 0} % du scénario</td></tr>`) : []));
       const projHead = `<th style="width:24%">Ouvrage</th><th>Désignation des travaux</th><th style="width:17%">Échéance</th><th class="th" style="width:8%">Gain</th><th class="n" style="width:14%">Estimatif TTC</th>`;
       const lineRow = l => `<tr><td>${esc(l.loc)}</td><td>${esc(l.des)}</td><td style="color:${TC[l.tkey] || "#333"}">${esc(String(l.terme || "").replace(/ \(.*\)/, ""))}</td><td class="gain">${esc(l.gain)}</td><td class="n">${fmtE(l.tot)}</td></tr>`;
       for (const [si, set] of sets.entries()) {
@@ -4137,7 +4145,7 @@ async function exportPDF(only, lay, opts) {
         for (const s of set.scen.filter(s => s.lines.length)) {
           const rows = set.bid ? s.lines.map(lineRow) : s.groups.flatMap(g => [`<tr class="vgrp"><td colspan="5">${esc(g.bname.toUpperCase())}<span>${g.dpe ? " · DPE " + esc(g.dpe) : ""} · ${g.lines.length} ligne${g.lines.length > 1 ? "s" : ""}</span></td></tr>`].concat(g.lines.map(lineRow), [`<tr class="vsub"><td colspan="4">Sous-total ${esc(g.bname)}</td><td class="n">${fmtE(g.sub)}</td></tr>`]));
           rows.push(`<tr class="tot"><td colspan="4">Total ${set.bid ? esc(set.bname) + " — " : ""}${s.name}</td><td class="n">${fmtE(s.total)}</td></tr>`);
-          const kpg = tableKeep(projHead, rows, s.name, "", `<div class="psec" style="color:#7030A0;margin-top:18px">${set.bid ? esc(set.bname.toUpperCase()) + " — " : ""}${esc(s.name.toUpperCase())}${s.classe ? " — classe visée " + dpeIco(s.classe, 16, 30) : ""}${s.gainPct ? " — gain " + esc(s.gainPct) : ""}</div>`);
+          const kpg = tableKeep(projHead, rows, s.name, "", `<div class="psec" style="color:#7030A0;margin-top:18px">${set.bid ? esc(set.bname.toUpperCase()) + " — " : ""}${esc(s.name.toUpperCase())}${s.classe ? " — classe visée " + dpeIco(s.classe, 16, 30) : ""}${s.gainPct ? " — gain " + gainHtml(s.gainPct) : ""}</div>`);
           if (!set.bid) mark(s.name, 1, kpg);
         }
       }
