@@ -4,6 +4,7 @@ const { app, BrowserWindow, ipcMain, dialog, Menu, shell, safeStorage } = requir
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
+const crypto = require("crypto");
 
 app.setPath("userData", path.join(app.getPath("appData"), "Atelier DTG"));   // dossier des données conservé d'une version à l'autre
 const USER = app.getPath("userData");
@@ -209,8 +210,23 @@ function entry(local, st) {
 
 ipcMain.on("app:version", e => { e.returnValue = app.getVersion(); });
 /* ---------- stockage local (remplace la base claude.ai) ---------- */
-ipcMain.handle("store:load", wrap(async () => { try { return JSON.parse(fs.readFileSync(STORE_FILE, "utf8")); } catch { return {}; } }));
-ipcMain.handle("store:save", wrap(async (data) => { fs.mkdirSync(USER, { recursive: true }); const tmp = STORE_FILE + ".tmp"; fs.writeFileSync(tmp, JSON.stringify(data)); fs.renameSync(tmp, STORE_FILE); return true; }));
+ipcMain.handle("store:load", wrap(async () => { dailyCopy(); try { return JSON.parse(fs.readFileSync(STORE_FILE, "utf8")); } catch { return {}; } }));
+// copies de sécurité de la copie de travail : l'état du début de chaque journée d'utilisation, 10 jours conservés
+const COPIES = path.join(USER, "Copies de sécurité"); const KEEP_COPIES = 10; let copyDay = "";
+function dailyCopy() {
+  const d = new Date(), z = n => String(n).padStart(2, "0"), day = d.getFullYear() + "-" + z(d.getMonth() + 1) + "-" + z(d.getDate());
+  if (copyDay === day) return;
+  try {
+    if (fs.existsSync(STORE_FILE)) {
+      fs.mkdirSync(COPIES, { recursive: true }); const f = path.join(COPIES, "atelier-store_" + day + ".json");
+      if (!fs.existsSync(f)) { fs.copyFileSync(STORE_FILE, f + ".tmp"); fs.renameSync(f + ".tmp", f); }
+      const old = fs.readdirSync(COPIES).filter(n => /^atelier-store_\d{4}-\d\d-\d\d\.json$/.test(n)).sort().reverse().slice(KEEP_COPIES);
+      for (const n of old) fs.unlinkSync(path.join(COPIES, n));
+    }
+    copyDay = day;
+  } catch (e) { console.error("Copie de sécurité impossible", e); }
+}
+ipcMain.handle("store:save", wrap(async (data) => { fs.mkdirSync(USER, { recursive: true }); dailyCopy(); const tmp = STORE_FILE + ".tmp"; fs.writeFileSync(tmp, JSON.stringify(data)); fs.renameSync(tmp, STORE_FILE); return true; }));
 
 /* ---------- paramètres ---------- */
 ipcMain.handle("cfg:get", wrap(async () => ({ ...cfg, anthropicKey: cfg.anthropicKey ? "••••" + cfg.anthropicKey.slice(-4) : "", ragicKey: cfg.ragicKey ? "••••" + cfg.ragicKey.slice(-4) : "", googleClientSecret: cfg.googleClientSecret ? "••••" + cfg.googleClientSecret.slice(-4) : "", google: cfg.google ? { email: cfg.google.email, name: cfg.google.name } : null, dropboxExists: fs.existsSync(cfg.dropboxRoot) })));
@@ -240,23 +256,38 @@ ipcMain.handle("file:saveAs", wrap(async ({ filename, buf }) => {
   const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath("documents"), filename) });
   if (r.canceled || !r.filePath) return null; fs.writeFileSync(r.filePath, Buffer.from(buf)); shell.showItemInFolder(r.filePath); return r.filePath;
 }));
-ipcMain.handle("dtg:save", wrap(async ({ fname, buf, opDisplay, pathHint, backup }) => {
+// empreinte du contenu d'un fichier : repère qu'un .dtg a été modifié par un autre poste (la date seule ne suffit pas)
+const hashOf = buf => crypto.createHash("sha1").update(buf).digest("hex");
+ipcMain.handle("dtg:hash", wrap(async ({ buf }) => hashOf(Buffer.from(buf))));
+// expected : empreinte du fichier que ce poste connaît (null : jamais lu ni enregistré ici). Si le fichier est différent, rien n'est écrit.
+ipcMain.handle("dtg:save", wrap(async ({ fname, buf, opDisplay, pathHint, backup, expected }) => {
   const raw = fname; const ref = refKey(fname); fname = ref + ".dtg";
-  let target = held.get(ref) || dtgPathFor(ref, pathHint);
+  let target = held.get(ref) || dtgPathFor(ref, pathHint), chosen = false;
   if (!target || !fs.existsSync(path.dirname(target))) {
     let dir = opDisplay ? toLocal(opDisplay) : cfg.dropboxRoot; const etude = fs.existsSync(dir) ? fs.readdirSync(dir).find(n => /ETUDE/i.test(n) && isDir(path.join(dir, n))) : null; if (etude) dir = path.join(dir, etude);
     const r = await dialog.showSaveDialog(win, { defaultPath: path.join(fs.existsSync(dir) ? dir : app.getPath("documents"), fname), filters: [{ name: "Dossier DTG", extensions: ["dtg"] }] });
-    if (r.canceled || !r.filePath) return null; target = r.filePath;
+    if (r.canceled || !r.filePath) return null; target = r.filePath; chosen = true;   // remplacement confirmé dans la fenêtre Windows
   }
   const l = readLock(target);   // nouveau fichier ou fichier repris : vérifier que personne d'autre ne l'a ouvert
   if (l && !isMine(l) && held.get(ref) !== target && Date.now() - (l.beat || 0) < LOCK_STALE) throw { code: "locked", message: "Le fichier " + path.basename(target) + " est ouvert par " + lockWho(l) + " : enregistrement impossible." };
+  if (!chosen && expected !== undefined && fs.existsSync(target)) { const cur = fs.readFileSync(target), h = hashOf(cur); if (h !== expected) return { conflict: true, path: target, hash: h, buf: cur }; }
   // historique : la version précédente du fichier est conservée avant d'être remplacée
   migrateBackups(raw, ref, target);
   if (backup !== false && fs.existsSync(target)) try { addBackup(ref, target); } catch (e) { console.error("Sauvegarde de l'historique impossible", e); }
   const tmp = target + ".tmp"; fs.writeFileSync(tmp, Buffer.from(buf)); fs.renameSync(tmp, target);
   rememberPath(ref, target); takeLock(ref, target);
   try { setCurrentInfo(ref, target); } catch {}
-  return { path: target, mtime: fs.statSync(target).mtimeMs };
+  return { path: target, mtime: fs.statSync(target).mtimeMs, hash: hashOf(Buffer.from(buf)) };
+}));
+// conflit : premier indice libre (REF_2, REF_3…) à côté du .dtg, puis écriture sans jamais remplacer un fichier existant
+ipcMain.handle("dtg:conflictName", wrap(async ({ base, path: p, from }) => {
+  for (let n = Math.max(2, from || 2); n < 1000; n++) { const ref = base + "_" + n; const f = p ? path.join(path.dirname(p), refKey(ref) + ".dtg") : ""; if (!f || !fs.existsSync(f)) return { ref, n, path: f }; }
+  throw new Error("aucun indice libre");
+}));
+ipcMain.handle("dtg:saveNew", wrap(async ({ ref, path: p, buf }) => {
+  if (!/\.dtg$/i.test(String(p || ""))) throw new Error("Chemin invalide");
+  try { fs.writeFileSync(p, Buffer.from(buf), { flag: "wx" }); } catch (e) { if (e.code === "EEXIST") throw { code: "exists", message: "Ce fichier existe déjà" }; try { fs.unlinkSync(p); } catch {} throw e; }
+  rememberPath(refKey(ref), p); return { path: p, hash: hashOf(Buffer.from(buf)) };
 }));
 
 /* ---------- verrou des fichiers .dtg (fichier « REF.dtg.lock » à côté du .dtg, synchronisé par la Dropbox) ---------- */
@@ -295,7 +326,7 @@ ipcMain.handle("dtg:lock", wrap(async ({ ref, path: hint, force }) => {
   const l = readLock(p);
   if (l && !isMine(l) && !force) return { locked: true, path: p, by: lockWho(l), since: l.since || 0, beat: l.beat || 0, stale: Date.now() - (l.beat || 0) > LOCK_STALE };
   takeLock(ref, p); if (hint === p) rememberPath(ref, p);
-  return { path: p, mtime: fs.statSync(p).mtimeMs };
+  return { path: p, mtime: fs.statSync(p).mtimeMs, hash: hashOf(fs.readFileSync(p)) };
 }));
 ipcMain.handle("dtg:unlock", wrap(async ({ ref }) => { releaseLock(refKey(ref)); return true; }));
 ipcMain.handle("dtg:readCurrent", wrap(async ({ ref }) => { const p = held.get(refKey(ref)); if (!p || !fs.existsSync(p)) throw new Error("Fichier .dtg introuvable"); return fs.readFileSync(p); }));

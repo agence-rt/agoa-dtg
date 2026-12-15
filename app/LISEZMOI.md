@@ -72,7 +72,12 @@ sans launcher, les écrans de saisie habituels restent utilisables.
   de l'utilisateur et du poste, mis à jour chaque minute. Un autre poste qui ouvre le même DTG reçoit le message « déjà ouvert par … ».
   Sans signe de vie depuis 15 min (application fermée brutalement), l'ouverture peut être forcée. Le verrou est retiré à la fermeture.
 - **Enregistrement à la fermeture** : en changeant de dossier ou en fermant l'application, le `.dtg` est enregistré automatiquement
-  (pop-up vert de confirmation). À l'ouverture, si le fichier `.dtg` est plus récent que la copie de travail du poste, c'est le fichier qui est repris.
+  (pop-up vert de confirmation). À l'ouverture, si seul le fichier `.dtg` a changé, c'est lui qui est repris.
+- **Conflit entre deux postes** (0.1.84) : si le fichier et la copie de travail du poste ont changé chacun de leur côté, ou si le fichier a été
+  modifié ailleurs pendant la rédaction, rien n'est remplacé. La version du poste est enregistrée dans un nouveau fichier `REF_2.dtg`
+  (puis `REF_3`…) à côté du fichier d'origine, et un message l'indique.
+- **Copies de sécurité** (0.1.84) : l'état de la copie de travail au début de chaque journée est gardé 10 jours dans
+  `%APPDATA%\Atelier DTG\Copies de sécurité`.
 - **Historique** : les 5 derniers enregistrements sont conservés dans `Sauvegardes DTG\REF\` à côté du `.dtg` (fichiers `.dtgsav`,
   une sauvegarde n'est ajoutée que si le contenu a changé). Ils sont listés dans l'onglet **Options**.
 - **Ouvrir une sauvegarde** ne remplace pas le fichier actuel. À l'enregistrement (manuel ou à la fermeture), l'application demande

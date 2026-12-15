@@ -565,7 +565,7 @@ function showErr(msg) { const b = document.getElementById("errbar"); if (!b) ret
 window.addEventListener("error", e => showErr((e.message || "") + (e.filename ? " @" + (e.lineno || "") : "")));
 window.addEventListener("unhandledrejection", e => { const r = e.reason; showErr(r?.message || r?.code || String(r)); });
 /* ============ version ============ */
-const APP_VERSION = "0.1.83";
+const APP_VERSION = "0.1.84";
 const PHOTO_CM = 5.5; // 3 photos par ligne sur A4 (17 cm utiles)
 /* ============ mode bureau (application Windows) ============ */
 const DESKTOP = !!(window.dtgDesktop && window.dtgDesktop.isDesktop);
@@ -1390,13 +1390,15 @@ async function openDossier(ref, opts = {}) {
   const adopt = (slug, got) => { reset(); S.slug = slug; S.d = got.d; S.chaps = got.chaps || {}; logLine("Dossier repris : " + S.d.ref, "ok"); };
   try {
     let slug = slugOf(ref);
-    let got = await Store.load(slug);
+    if (S.d && S.slug === slug) await flushSave();
+    let got = await Store.load(slug), baseline = opts.baseline || null;
     if (DESKTOP && !opts.skipLock) {
       const lk = await acquireLock(ref, got?.d?.meta?.dtgPath);
       if (!lk) { S.busy = null; recentCache = null; renderAll(); return; }
-      // le fichier .dtg a été enregistré après la copie de travail de ce poste (par un collègue) : on reprend le fichier
-      if (lk.mtime && got?.d && !opts.skipFileCheck && lk.mtime > lastSavedOf(got) + 1000) {
-        try { const buf = await window.dtgDesktop.readCurrent(ref); if (await importDtg(buf, ref + ".dtg", { silent: true, noOpen: true, skipLock: true })) { got = await Store.load(slug); logLine("Version la plus récente reprise depuis le fichier " + lk.path, "ok"); } } catch (e) { logLine("Relecture du fichier .dtg impossible : " + (e?.message || e), "er"); }
+      if (lk.path && !opts.skipFileCheck) {   // le fichier .dtg a pu être modifié par un autre poste
+        const r = await reconcile(ref, slug, got, { path: lk.path, hash: lk.hash, read: () => window.dtgDesktop.readCurrent(ref) });
+        if (r.openRef) { try { await window.dtgDesktop.unlock(ref); } catch {} S.busy = null; return openDossier(r.openRef); }
+        got = r.got; baseline = r.baseline;
       }
     }
     if (got?.d) adopt(slug, got);
@@ -1434,6 +1436,7 @@ async function openDossier(ref, opts = {}) {
     loadStyleRefs(false).then(renderSources);
     refreshTrashCount();
     S.fileSig = dossierSig();
+    if (baseline) await settleSync(baseline);
   } catch (e) { logLine(e?.code === "nf" ? e.message : mcpMessage(e), "er"); if (!S.d?.src) { S.slug = null; S.d = null; } }
   S.busy = null; recentCache = null; renderAll();
 }
@@ -3736,15 +3739,21 @@ async function exportWord() {
 /* ============ fichier .dtg (archive : dossier.json + images + miniature) ============ */
 const DTG_FORMAT = "agoa-dtg"; const DTG_VERSION = 1;
 async function zipLib() { if (DESKTOP && window.JSZip) return window.JSZip; await loadScript("vendor/jszip.min.js", () => window.JSZip); return window.JSZip; }
+const imgKeysOf = d => ["dossier_photo", "front_cadastre", "front_aerien", "front_plan", "front_vue"].concat((d.buildings || []).flatMap(b => [b.id + "_photo", b.id + "_plan", b.id + "_loc", b.id + "_obs"]));
 async function buildDtgBlob() {
   await flushSave();
-  const JSZip = await zipLib(); const z = new JSZip();
-  const imgKeys = ["dossier_photo"].concat(S.d.buildings.flatMap(b => [b.id + "_photo", b.id + "_plan", b.id + "_loc", b.id + "_obs"]));
-  const imgs = {}; for (const k of imgKeys) { const u = await getImg(k); if (u) { imgs[k] = "images/" + k + ".jpg"; z.file(imgs[k], dataUrlToU8(u)); } }
+  const d = S.d, chaps = S.chaps, imgs = {}; for (const k of imgKeysOf(d)) { const u = await getImg(k); if (u) imgs[k] = u; }
   let trash = []; try { trash = await Store.trashList(S.slug); } catch {}
-  const doc = { format: DTG_FORMAT, version: DTG_VERSION, savedAt: new Date().toISOString(), app: DESKTOP ? "Atelier DTG (Windows)" : "Atelier DTG (claude.ai)", ref: S.d.ref, dossier: S.d, chapitres: Object.values(S.chaps), images: imgs, corbeille: trash };
-  z.file("dossier.json", JSON.stringify(doc, null, 1));
-  if (S.d.meta?.thumb) z.file("miniature.jpg", dataUrlToU8(S.d.meta.thumb));
+  S.packSig = sigOf(d, chaps, imgs);   // contenu exact mis dans le fichier
+  return packDtg(d, chaps, imgs, trash);
+}
+async function packDtg(d, chaps, pics, trash) {
+  const doc = { format: DTG_FORMAT, version: DTG_VERSION, savedAt: new Date().toISOString(), app: DESKTOP ? "Atelier DTG (Windows)" : "Atelier DTG (claude.ai)", ref: d.ref, dossier: d, chapitres: Object.values(chaps), images: Object.fromEntries(Object.keys(pics).map(k => [k, "images/" + k + ".jpg"])), corbeille: trash };
+  const json = JSON.stringify(doc, null, 1), thumb = d.meta?.thumb;
+  const JSZip = await zipLib(); const z = new JSZip();
+  for (const [k, u] of Object.entries(pics)) z.file("images/" + k + ".jpg", dataUrlToU8(u));
+  z.file("dossier.json", json);
+  if (thumb) z.file("miniature.jpg", dataUrlToU8(thumb));
   z.file("LISEZMOI.txt", "Dossier de l'Atelier DTG — Rémi Thollet Architecte.\r\nOuvrir avec l'application Atelier DTG (double-clic).\r\nContenu : dossier.json (rédaction, coûts, PPPT), images/ (plans, localisation, photos), miniature.jpg.\r\nLes photos de visite restent dans le dossier RV1 de la Dropbox.\r\n");
   return await z.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 }, mimeType: "application/octet-stream" });
 }
@@ -3760,9 +3769,15 @@ async function saveDtgFile(opts = {}) {
     const blob = await buildDtgBlob(); const fname = fileRef(S.d.ref) + ".dtg";
     if (DESKTOP && window.dtgDesktop.saveDtg) {
       const changed = !!S.restore || dossierSig() !== S.fileSig;   // historique : seulement si le contenu a changé
-      let r; try { r = await window.dtgDesktop.saveDtg(fname, new Uint8Array(await blob.arrayBuffer()), S.d.src?.op || "", S.d.meta.dtgPath || "", changed); }
+      let r; try { r = await window.dtgDesktop.saveDtg(fname, new Uint8Array(await blob.arrayBuffer()), S.d.src?.op || "", S.d.meta.dtgPath || "", changed, (await getSync(S.slug))?.hash || null); }
       catch (e) { toast("Enregistrement impossible : " + (e?.message || e?.code), 8000); return "error"; }
       if (!r?.path) return "cancelled";
+      if (r.conflict) {   // le fichier a été modifié ailleurs depuis l'ouverture : il n'a pas été touché
+        const f = await readDtg(r.buf);
+        if (!sameSig(S.packSig, f.sig)) return await saveAsConflict(r, opts);
+        r = { path: r.path, hash: r.hash };
+      }
+      await setSync(S.slug, { hash: r.hash, sig: S.packSig });
       S.d.meta.dtgPath = r.path; S.fileSig = dossierSig(); queueSave("d");
       if (S.restore) { S.restore = null; renderRestoreBar(); }
       if (fromRestore) { okToast("La sauvegarde enregistrée " + fmtWhen(fromRestore.savedAt) + " remplace désormais le fichier : " + r.path, 6000); if (S.tab === "sources") renderSources(); }
@@ -3790,7 +3805,15 @@ async function importDtg(buf, name, opts = {}) {
     const ref = doc.ref || doc.dossier?.ref; const slug = slugOf(ref);
     if (!opts.silent) {
       if (S.d && slugOf(S.d.ref) !== slug) { if (!(await finishDossier())) return; S.restore = null; S.d = null; S.slug = null; renderRestoreBar(); }
-      if (DESKTOP && !opts.skipLock && !(await acquireLock(ref, opts.path))) return;
+      let lk = null; if (DESKTOP && !opts.skipLock && !(lk = await acquireLock(ref, opts.path))) return;
+      if (DESKTOP) {   // rien n'est remplacé sans être conservé : voir reconcile()
+        if (S.d && S.slug === slug) await flushSave();
+        const u8 = new Uint8Array(buf);
+        const r = await reconcile(ref, slug, await Store.load(slug), { path: opts.path || lk?.path || "", hash: await window.dtgDesktop.hash(u8), read: async () => u8 });
+        if (r.failed && !r.got?.d) return;
+        if (r.openRef) { try { await window.dtgDesktop.unlock(ref); } catch {} S.d = null; S.slug = null; await openDossier(r.openRef); return ref; }
+        S.restore = null; await openDossier(ref, { skipFileCheck: true, baseline: r.baseline }); return ref;
+      }
     }
     const exist = await Store.load(slug).catch(() => null);
     if (exist?.d && !opts.silent) {
@@ -3805,7 +3828,7 @@ async function importDtg(buf, name, opts = {}) {
     const d = doc.dossier; d.slug = slug; await Store.saveDossier(slug, d);
     for (const c of doc.chapitres || []) await Store.saveChapter(slug, c);
     S.imgs = {}; for (const [k, path] of Object.entries(doc.images || {})) { const f = z.file(path); if (f) { const b64 = await f.async("base64"); await setImg(k, "data:image/jpeg;base64," + b64); } }
-    if (!opts.silent) for (const it of doc.corbeille || []) { try { await Store.trashAdd(slug, it); } catch {} }
+    if (!opts.silent || opts.trash) for (const it of doc.corbeille || []) { try { await Store.trashAdd(slug, it); } catch {} }
     S.slug = prevSlug; S.d = null; S.chaps = {}; prevD = undefined;
     if (opts.noOpen) return ref;
     toast("Fichier " + (name || ref + ".dtg") + " ouvert.");
@@ -3814,7 +3837,90 @@ async function importDtg(buf, name, opts = {}) {
 }
 /* ---------- verrou, fermeture et sauvegardes (application Windows) ---------- */
 function dossierSig() { if (!S.d) return ""; const { updatedAt, timeMs, inv, ...d } = S.d; const meta = { ...(d.meta || {}) }; delete meta.dtgPath; return JSON.stringify([{ ...d, meta }, Object.keys(S.chaps).sort().map(k => { const { updatedAt: u, ...c } = S.chaps[k] || {}; return c; })]); }
-const lastSavedOf = got => Math.max(got?.d?.updatedAt || 0, ...Object.values(got?.chaps || {}).map(c => c.updatedAt || 0));
+/* ---------- conflits entre postes ----------
+   Pour chaque dossier, ce poste retient l'empreinte du .dtg lu ou enregistré en dernier et celle du contenu correspondant (« sync/REF »).
+   - fichier inchangé : la copie de travail est reprise ;
+   - fichier modifié ailleurs, copie de travail sans modification : le fichier est repris ;
+   - les deux ont changé (ou copie de travail jamais enregistrée) : la copie de travail devient un nouveau fichier REF_2.dtg, puis le fichier est repris. */
+function hash53(str) { let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909); b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909); return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36) + "." + str.length.toString(36); }
+function sigOf(d0, chaps, imgs) {
+  const { updatedAt, timeMs, inv, slug, src, localDir, conflict, ...d } = plain(d0); d.meta = { ...(d.meta || {}) }; delete d.meta.dtgPath;
+  const c = Object.values(plain(chaps || {})).sort((x, y) => (x.id < y.id ? -1 : 1)).map(({ updatedAt: u, ...x }) => x);
+  const i = {}; for (const k of imgKeysOf(d)) if (imgs[k]) i[k] = hash53(imgs[k]);
+  return { c: hash53(JSON.stringify([d, c])), i };
+}
+// les fichiers antérieurs à la 0.1.84 ne contiennent pas les images « front_ » : leur absence n'est pas une différence
+function sameSig(a, b, oldFile) { if (!a || !b || a.c !== b.c) return false; return [...new Set([...Object.keys(a.i), ...Object.keys(b.i)])].every(k => a.i[k] === b.i[k] || (oldFile && /^front_/.test(k) && !b.i[k])); }
+async function storeImgs(slug) { const o = {}; const q = await Store.db.collection("dossiers/" + slug + "/images").get(); q.docs.forEach(x => { const v = x.data()?.data; if (v) o[x.id] = v; }); return o; }
+async function getSync(slug) { if (!DESKTOP || !Store.db) return null; const s = await Store.db.doc("sync/" + slug).get(); return s.exists ? s.data() : null; }
+async function setSync(slug, v) { if (DESKTOP && Store.db) await Store.db.doc("sync/" + slug).set(v); }
+async function readDtg(buf) {
+  const JSZip = await zipLib(); const z = await JSZip.loadAsync(buf); const jf = z.file("dossier.json"); if (!jf) throw new Error("fichier .dtg invalide (dossier.json absent)");
+  const doc = JSON.parse(await jf.async("string")); if (doc.format !== DTG_FORMAT) throw new Error("ce fichier n’est pas un dossier de l’Atelier DTG");
+  const imgs = {}; for (const [k, p] of Object.entries(doc.images || {})) { const f = z.file(p); if (f) imgs[k] = "data:image/jpeg;base64," + await f.async("base64"); }
+  return { doc, sig: sigOf(doc.dossier, Object.fromEntries((doc.chapitres || []).map(c => [c.id, c])), imgs) };
+}
+// Après l'ouverture d'un dossier à jour : l'ouverture elle-même peut normaliser le contenu, ce n'est pas une modification de l'utilisateur.
+async function settleSync(hash) {
+  const imgs = await storeImgs(S.slug), sig = sigOf(S.d, S.chaps, imgs), got = await Store.load(S.slug);
+  if (!got?.d || !sameSig(sig, sigOf(got.d, got.chaps, imgs))) { await Store.saveDossier(S.slug, S.d); for (const c of Object.values(S.chaps)) await Store.saveChapter(S.slug, c); }
+  await setSync(S.slug, { hash, sig });
+}
+async function inHistory(ref, sig) {   // copie de travail d'avant la 0.1.84 : déjà présente dans les sauvegardes du fichier ?
+  try { for (const b of (await window.dtgDesktop.backups(ref)).list || []) { try { if (sameSig(sig, (await readDtg(await window.dtgDesktop.readBackup(ref, b.id))).sig, true)) return true; } catch {} } } catch {}
+  return false;
+}
+// Enregistre la copie de travail « got » sous un nouvel indice (fichier + dossier de l'atelier). Lève une erreur si l'écriture échoue : l'appelant ne remplace alors rien.
+async function splitConflict(slug, got, path) {
+  const base = got.d.conflict?.of || got.d.ref, imgs = await storeImgs(slug), trash = await Store.trashList(slug).catch(() => []);
+  for (let n = 2; ;) {
+    const t = await window.dtgDesktop.conflictName(base, path, n), slug2 = slugOf(t.ref); n = t.n + 1;
+    if ((await Store.load(slug2))?.d) continue;
+    const d = plain(got.d); d.ref = t.ref; d.slug = slug2; d.conflict = { of: base, at: Date.now() }; d.meta = { ...(d.meta || {}), dtgPath: t.path };
+    let w = null;
+    if (t.path) { const u8 = new Uint8Array(await (await packDtg(d, got.chaps, Object.fromEntries(imgKeysOf(d).filter(k => imgs[k]).map(k => [k, imgs[k]])), trash)).arrayBuffer()); try { w = await window.dtgDesktop.saveNew(t.ref, t.path, u8); } catch (e) { if (e?.code === "exists") continue; throw e; } }
+    await Store.saveDossier(slug2, d); for (const c of Object.values(got.chaps)) await Store.saveChapter(slug2, plain(c));
+    for (const [k, v] of Object.entries(imgs)) await Store.db.doc("dossiers/" + slug2 + "/images/" + k).set({ data: v, updatedAt: Date.now() });
+    for (const it of trash) await Store.trashAdd(slug2, it);
+    if (w) await setSync(slug2, { hash: w.hash, sig: sigOf(d, got.chaps, imgs) });
+    recentCache = null; logLine("Conflit : votre version est enregistrée sous " + t.ref + (t.path ? " (" + t.path + ")" : ""), "ok");
+    return { ref: t.ref, path: t.path };
+  }
+}
+// Reprend le contenu d'un fichier dans la copie de travail (déjà conservée si elle contenait des modifications).
+async function adoptFile(ref, slug, buf, hash, sig, trash) {
+  if (!(await importDtg(buf, ref + ".dtg", { silent: true, noOpen: true, skipLock: true, trash }))) throw new Error("lecture du fichier impossible");
+  for (const k of Object.keys(await storeImgs(slug))) if (!sig.i[k] && !/^front_/.test(k)) await Store.db.doc("dossiers/" + slug + "/images/" + k).delete();   // image absente du fichier (« front_ » : absente des anciens fichiers, donc gardée)
+  const got = await Store.load(slug); await setSync(slug, { hash, sig: sigOf(got.d, got.chaps, await storeImgs(slug)) });
+  return got;
+}
+// file : { path, hash, read() }. Renvoie { got, baseline } ou { openRef } si l'utilisateur choisit d'ouvrir sa version.
+async function reconcile(ref, slug, got, file) {
+  try {
+    const sync = await getSync(slug), local = got?.d ? sigOf(got.d, got.chaps, await storeImgs(slug)) : null;
+    if (local && sync && sync.hash === file.hash) return { got, baseline: sameSig(local, sync.sig) ? file.hash : null };
+    const buf = await file.read(), f = await readDtg(buf);
+    if (!local) return { got: await adoptFile(ref, slug, buf, file.hash, f.sig, true), baseline: file.hash };
+    if (sameSig(local, f.sig, true)) { await setSync(slug, { hash: file.hash, sig: local }); return { got, baseline: file.hash }; }
+    const clean = sync ? sameSig(local, sync.sig) : await inHistory(ref, local);
+    const mine = clean ? null : await splitConflict(slug, got, file.path);
+    const next = await adoptFile(ref, slug, buf, file.hash, f.sig);
+    logLine("Version reprise depuis le fichier " + (file.path || ref + ".dtg"), "ok");
+    if (mine && (await ask("Deux versions différentes du DTG " + ref + " existent : celle de ce poste et celle du fichier, enregistrée ailleurs. Les deux sont conservées. La version de ce poste est maintenant dans un nouveau fichier : « " + fileRef(mine.ref) + ".dtg »" + (mine.path ? ", dans le même dossier" : "") + ". Laquelle ouvrir ?", [["Version de ce poste (" + mine.ref + ")", "m"], ["Version du fichier (" + ref + ")", "f"]])) !== "f") return { openRef: mine.ref };
+    return { got: next, baseline: file.hash };
+  } catch (e) { console.error(e); const m = "Comparaison avec le fichier .dtg impossible : " + (e?.message || e) + ". Rien n’a été remplacé" + (got?.d ? ", la copie de ce poste est ouverte." : "."); logLine(m, "er"); toast(m, 9000); return { got: await Store.load(slug), baseline: null, failed: true }; }
+}
+// À l'enregistrement, le fichier avait été modifié par un autre poste : la version en cours part dans un nouveau fichier.
+async function saveAsConflict(r, opts) {
+  const ref = S.d.ref, slug = S.slug; await flushSave();
+  const mine = await splitConflict(slug, await Store.load(slug), r.path);
+  S.restore = null; renderRestoreBar();
+  await adoptFile(ref, slug, r.buf, r.hash, (await readDtg(r.buf)).sig);
+  const msg = "Le fichier « " + fileRef(ref) + ".dtg » a été modifié sur un autre poste. Il n’a pas été remplacé : votre version est enregistrée dans un nouveau fichier, « " + fileRef(mine.ref) + ".dtg », dans le même dossier.";
+  if (!opts.closing) { try { await window.dtgDesktop.unlock(ref); } catch {} await openDossier(mine.ref); }
+  await ask(msg, [["OK", ""]]);
+  return "conflict";
+}
 // Réserve le fichier .dtg pour ce poste. Renvoie null si un autre utilisateur l'a ouvert.
 async function acquireLock(ref, path) {
   if (!DESKTOP || !window.dtgDesktop.lock) return {};
@@ -3835,6 +3941,7 @@ async function finishDossier(quitting) {
   const r = await saveDtgFile({ closing: true });
   if (r === "stay") return false;
   if (r === "saved") { okToast("Fichier " + ref + ".dtg enregistré", 2500); if (quitting) await sleep(1300); }
+  else if (quitting) await sleep(700);   // laisse la copie de travail s'écrire sur le disque avant la fermeture de la fenêtre
   try { await window.dtgDesktop.unlock(ref); } catch {}
   return true;
 }
